@@ -10,5 +10,9 @@ import random
 def shuffle(self) :
         random.shuffle(self.cards)
 
+def draw(self) :
+        if len(self.cards) > 0 :
+            return self.cards.pop()
+        return None
         for c in self.cards :
             print(c.__str__())
