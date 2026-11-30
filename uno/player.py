@@ -1,12 +1,15 @@
 class player :
-    def __init__(self , username ):
+    # Initialize the player with a username and an empty hand
+    def __init__(self , username):
         self.username = username
         self.hand = []
 
-def add_card(self , card ) :
-    if card :
-        self.hand.append(card)
-import deck
-for _ in range(4) :
-    draw_card = deck.draw()
-    player.add_card(draw_card)
+    # print the player's hand
+    def __str__(self):
+        print(f"{self.username}'s hand:")
+        for card in self.hand:
+            print(f"{card.color} {card.value}")
+    
+    def add_card(self , card) :
+        if card != None :
+            self.hand.append(card)
