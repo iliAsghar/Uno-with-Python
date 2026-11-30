@@ -1,5 +1,5 @@
 import random
-from card import Card
+from .card import Card
 
 class Deck:
 
@@ -27,17 +27,3 @@ class Deck:
         else:
             # reshuffle discard pile into deck if deck is empty
             return None
-
-# test the Deck class
-
-deck = Deck()
-deck.__str__()
-deck.shuffle()
-print("##############")
-deck.__str__()
-for _ in range(50):
-    card = deck.draw()
-    if card:
-        print(f"Drew card: {card.color} {card.value}")
-    else:
-        print("No more cards to draw.")

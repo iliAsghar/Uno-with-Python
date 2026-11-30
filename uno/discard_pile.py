@@ -1,6 +1,6 @@
 from card import Card
 
-class discard_pile:
+class Discard_pile:
     def __init__(self):
         self.cards = []
 

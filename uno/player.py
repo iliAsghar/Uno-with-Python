@@ -1,4 +1,4 @@
-class player :
+class Player :
     # Initialize the player with a username and an empty hand
     def __init__(self , username):
         self.username = username

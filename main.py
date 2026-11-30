@@ -1,4 +1,3 @@
-from uno.deck import Deck
+from uno.game import Game
 
-d1 = Deck(20)
-d1.show_cards()
+Game().play()
