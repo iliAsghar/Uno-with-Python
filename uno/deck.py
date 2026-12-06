@@ -3,7 +3,7 @@ from .card import Card
 
 class Deck:
 
-    # Initialize the deck with all possible cards
+    # TODO: make special cards
     def __init__(self):
         colors = ["red", "green", "blue" , "yellow"]
         numbers = [0 , 1 , 2 , 3 , 4 , 5 , 6 , 7 , 8 , 9]
@@ -13,7 +13,7 @@ class Deck:
                 card = Card(color, number)
                 self.cards.append(card)
     
-    # print the deck (simple code)
+    
     def __str__(self):
         for card in self.cards:
             print(f"{card.color} {card.value}")
@@ -25,5 +25,4 @@ class Deck:
         if len(self.cards) > 0 :
             return self.cards.pop()
         else:
-            # reshuffle discard pile into deck if deck is empty
             return None

@@ -7,7 +7,7 @@ class Game:
         self.deck = Deck()
         self.deck.shuffle()
         self.players = [Player(name), Player("Bot")]
-        # fix this, use the class
+        # TODO Use discard_pile class
         self.discard = []
         for p in self.players:
             for _ in range(7):
@@ -15,15 +15,18 @@ class Game:
         self.discard.append(self.deck.draw())
         self.turn = 0
 
+    # TODO move this function to discard_pile()
     def top(self):
         return self.discard[-1]
 
+    # TODO Update for special cards
     def playable(self, card):
         t = self.top()
         return card.color == t.color or card.value == t.value
 
+    # TODO: update for discard_pile Class
     def draw_card(self):
-        if not self.deck.cards:  # reshuffle discard into deck
+        if not self.deck.cards:
             top = self.discard.pop()
             self.deck.cards, self.discard = self.discard, [top]
             self.deck.shuffle()
