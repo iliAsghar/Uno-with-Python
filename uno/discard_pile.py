@@ -1,15 +1,22 @@
-from card import Card
-
-# TODO: add some more methods
 class Discard_pile:
     def __init__(self):
         self.cards = []
 
     def __str__(self):
-        for card in self.cards:
-            print(f"{card.color} {card.value}")
-        
+        return "\n".join(f"{card.color} {card.value}" for card in self.cards)
+
     def add_card(self, card):
         self.cards.append(card)
 
-    # add get_top()
+    def get_top(self):
+        if self.cards:
+            return self.cards[-1]
+        return None
+
+    def take_all_but_top(self):
+        if len(self.cards) <= 1:
+            return []
+        top = self.cards.pop()
+        rest = self.cards
+        self.cards = [top]
+        return rest
