@@ -1,5 +1,6 @@
 from uno.deck import Deck
 from uno.player import Player
+from uno.discard_pile import Discard_pile
 
 
 class Game:
@@ -7,33 +8,27 @@ class Game:
         self.deck = Deck()
         self.deck.shuffle()
         self.players = [Player(name), Player("Bot")]
-        # TODO Use discard_pile class
-        self.discard = []
+        self.discard = Discard_pile()
         for p in self.players:
             for _ in range(7):
                 p.add_card(self.deck.draw())
-        self.discard.append(self.deck.draw())
+        self.discard.add_card(self.deck.draw())
         self.turn = 0
-
-    # TODO move this function to discard_pile()
-    def top(self):
-        return self.discard[-1]
 
     # TODO Update for special cards
     def playable(self, card):
-        t = self.top()
+        t = self.discard.get_top()
         return card.color == t.color or card.value == t.value
 
-    # TODO: update for discard_pile Class
     def draw_card(self):
         if not self.deck.cards:
-            top = self.discard.pop()
-            self.deck.cards, self.discard = self.discard, [top]
+            self.deck.cards = self.discard.take_all_but_top()
             self.deck.shuffle()
         return self.deck.draw()
 
     def human_turn(self, p):
-        print(f"\nTop card: {self.top().color} {self.top().value}")
+        top = self.discard.get_top()
+        print(f"\nTop card: {top.color} {top.value}")
         for i, c in enumerate(p.hand):
             print(f"{i}: {c.color} {c.value}")
         while True:
@@ -45,7 +40,7 @@ class Game:
                 card = p.hand[int(choice)]
                 if self.playable(card):
                     p.hand.remove(card)
-                    self.discard.append(card)
+                    self.discard.add_card(card)
                     return
             print("Invalid choice.")
 
@@ -53,7 +48,7 @@ class Game:
         for card in p.hand:
             if self.playable(card):
                 p.hand.remove(card)
-                self.discard.append(card)
+                self.discard.add_card(card)
                 print(f"\nBot plays {card.color} {card.value}")
                 return
         p.add_card(self.draw_card())
