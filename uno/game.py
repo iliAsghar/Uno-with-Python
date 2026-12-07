@@ -17,14 +17,19 @@ class Game:
 
     # TODO Update for special cards
     def playable(self, card):
-        t = self.discard.get_top()
-        return card.color == t.color or card.value == t.value
+        return self.discard.is_playable(card)
 
     def draw_card(self):
+        # when the deck is empty, refill it from the discard pile
         if not self.deck.cards:
             self.deck.cards = self.discard.take_all_but_top()
             self.deck.shuffle()
         return self.deck.draw()
+
+    def play_card(self, player, card):
+        # move the card from the player's hand to the discard pile
+        player.hand.remove(card)
+        self.discard.add_card(card)
 
     def human_turn(self, p):
         top = self.discard.get_top()
@@ -34,25 +39,31 @@ class Game:
         while True:
             choice = input("Pick card number (d = draw): ").strip()
             if choice == "d":
-                p.add_card(self.draw_card())
+                card = self.draw_card()
+                if card is None:
+                    print("No cards left to draw.")
+                else:
+                    p.add_card(card)
                 return
             if choice.isdigit() and int(choice) < len(p.hand):
                 card = p.hand[int(choice)]
                 if self.playable(card):
-                    p.hand.remove(card)
-                    self.discard.add_card(card)
+                    self.play_card(p, card)
                     return
             print("Invalid choice.")
 
     def bot_turn(self, p):
         for card in p.hand:
             if self.playable(card):
-                p.hand.remove(card)
-                self.discard.add_card(card)
+                self.play_card(p, card)
                 print(f"\nBot plays {card.color} {card.value}")
                 return
-        p.add_card(self.draw_card())
-        print("\nBot draws a card")
+        card = self.draw_card()
+        if card is None:
+            print("\nBot can't draw, no cards left")
+        else:
+            p.add_card(card)
+            print("\nBot draws a card")
 
     def play(self):
         while True:
