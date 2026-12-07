@@ -4,8 +4,7 @@ class Card:
         self.value = value
 
     def __str__(self):
-        return f"Card: {self.color} {self.value}"
+        return f"{self.color} {self.value}"
 
-# test
-# c1 = Card("red", 8)
-# print(c1.__str__())
+    def __repr__(self):
+        return f"Card({self.color!r}, {self.value!r})"
