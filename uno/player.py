@@ -3,14 +3,13 @@ class Player:
     def __init__(self, username):
         self.username = username
         self.hand = []
+        self.called_uno = False
 
-    # return the player's hand as text
     def __str__(self):
-        lines = [f"{self.username}'s hand:"]
-        for card in self.hand:
-            lines.append(str(card))
-        return "\n".join(lines)
+        cards = "\n".join(str(card) for card in self.hand)
+        return f"{self.username}'s hand:\n{cards}"
 
     def add_card(self, card):
         if card is not None:
             self.hand.append(card)
+            self.called_uno = False

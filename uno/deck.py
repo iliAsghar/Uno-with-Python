@@ -1,17 +1,20 @@
 import random
 from .card import Card
 
+COLORS = ["red", "green", "blue", "yellow"]
+
 
 class Deck:
-
-    # TODO: make special cards
     def __init__(self):
-        colors = ["red", "green", "blue", "yellow"]
-        numbers = [0, 1, 2, 3, 4, 5, 6, 7, 8, 9]
         self.cards = []
-        for color in colors:
-            for number in numbers:
-                self.cards.append(Card(color, number))
+        for color in COLORS:
+            self.cards.append(Card(color, 0))
+            for value in [*range(1, 10), "skip", "reverse", "draw2"]:
+                self.cards.append(Card(color, value))
+                self.cards.append(Card(color, value))
+        for _ in range(4):
+            self.cards.append(Card(None, "wild"))
+            self.cards.append(Card(None, "wild4"))
 
     def __str__(self):
         return "\n".join(str(card) for card in self.cards)
