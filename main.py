@@ -185,26 +185,48 @@ def unique(name, taken):
     return name
 
 
+def ask_int(prompt, low, high, default):
+    # keeps asking until the answer is a whole number between low and high
+    while True:
+        text = input(prompt).strip()
+        if text == "":
+            return default
+        if text.isdigit() and low <= int(text) <= high:
+            return int(text)
+        print(f"Please enter a number from {low} to {high}.")
+
+
 def setup_seats():
     # returns (names by seat, {bot name: Bot}); the host is always human
+    # any mix works: 1-4 humans, the other seats are bots
     host = input("Your name (you are the host): ").strip() or "You"
-    seat = input("Your seat (1-4, Enter = 1): ").strip()
-    seat = int(seat) - 1 if seat in ("1", "2", "3", "4") else 0
+    humans = ask_int("How many humans in total, including you? (1-4, Enter = 1): ", 1, 4, 1)
+    seat = ask_int("Your seat (1-4, Enter = 1): ", 1, 4, 1) - 1
 
     names = [None] * 4
     names[seat] = host
     taken = {host}
     is_bot = [False] * 4
 
-    for i in range(4):
-        if i == seat:
-            continue
-        kind = input(f"Seat {i + 1}: human or bot? (h/b, Enter = b): ").strip().lower()
-        if kind == "h":
+    humans_left = humans - 1                  # humans still to place besides the host
+    seats_left = [i for i in range(4) if i != seat]
+
+    for n, i in enumerate(seats_left):
+        remaining = len(seats_left) - n       # seats not decided yet, including this one
+        if humans_left == 0:
+            human = False                     # all humans are placed, the rest are bots
+        elif humans_left == remaining:
+            human = True                      # every remaining seat must be human
+        else:
+            kind = input(f"Seat {i + 1}: human or bot? (h/b, Enter = b): ").strip().lower()
+            human = kind == "h"
+
+        if human:
             name = input(f"Name for seat {i + 1}: ").strip() or f"Player{i + 1}"
             name = unique(name, taken)
             names[i] = name
             taken.add(name)
+            humans_left -= 1
         else:
             is_bot[i] = True
 

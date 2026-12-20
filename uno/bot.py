@@ -27,10 +27,13 @@ class Bot:
                 return  # the turn is over
         if self._try_play(game, p):
             return
-        game.draw(p)
-        self.say(f"{p.username} draws a card")
-        if not self._try_play(game, p):
-            game.pass_turn(p)
+        # a bot that takes over in the middle of a turn may have drawn already
+        if not game.has_drawn:
+            game.draw(p)
+            self.say(f"{p.username} draws a card")
+            if self._try_play(game, p):
+                return
+        game.pass_turn(p)
 
     # ---------- steps ----------
     def _maybe_catch(self, game, p):
