@@ -1,79 +1,6 @@
-import random
 from uno.match import Match
 from uno.deck import COLORS
-
-# bot behaviour (tweak these if you want)
-BOT_UNO_CHANCE = 0.85        # sometimes the bot forgets to say UNO
-BOT_CATCH_CHANCE = 0.7       # chance that a bot notices a forgotten UNO
-BOT_CHALLENGE_CHANCE = 0.3   # chance that a bot challenges a Wild Draw Four
-BOT_BLUFF_CHANCE = 0.15      # chance that a bot plays Wild Draw Four illegally
-
-
-def best_color(hand):
-    # the bot picks the color it holds the most
-    counts = {c: 0 for c in COLORS}
-    for card in hand:
-        if card.color:
-            counts[card.color] += 1
-    return max(counts, key=counts.get)
-
-
-def bot_turn(game, p):
-    # 1) maybe catch the last player if they forgot to say UNO
-    if game.uno_target is not None and game.uno_target is not p:
-        if random.random() < BOT_CATCH_CHANCE:
-            try:
-                target = game.catch_uno(p)
-                print(f"{p.username} catches {target.username}: no UNO! (+2 cards)")
-            except ValueError:
-                pass
-
-    # 2) a Wild Draw Four was played against this bot
-    if game.pending_wild4 is not None:
-        offender = game.pending_wild4[0]
-        if random.random() < BOT_CHALLENGE_CHANCE:
-            print(f"{p.username} challenges {offender.username}!")
-            if game.challenge(p):
-                print(f"The challenge works! {offender.username} was bluffing and draws 4 cards")
-            else:
-                print(f"The challenge fails! {p.username} draws 6 cards and loses the turn")
-                return
-        else:
-            game.accept_draw4(p)
-            print(f"{p.username} draws 4 cards and loses the turn")
-            return
-
-    # 3) normal move
-    def try_play():
-        for i, card in enumerate(p.hand):
-            if game.has_drawn and card is not game.drawn_card:
-                continue
-            if not game.playable(card):
-                continue
-            if (card.value == "wild4" and not game.wild4_is_legal(p)
-                    and random.random() > BOT_BLUFF_CHANCE):
-                continue
-            said_uno = False
-            if len(p.hand) == 2 and random.random() < BOT_UNO_CHANCE:
-                game.call_uno(p)
-                said_uno = True
-            color = best_color(p.hand) if card.color is None else None
-            game.play(p, i, color)
-            msg = f"{p.username} plays {card}"
-            if card.color is None:
-                msg += f" -> color is now {game.current_color}"
-            print(msg)
-            if said_uno:
-                print(f"{p.username} says UNO!")
-            return True
-        return False
-
-    if try_play():
-        return
-    game.draw(p)
-    print(f"{p.username} draws a card")
-    if not try_play():
-        game.pass_turn(p)
+from bot import Bot
 
 
 def show(game, p):
@@ -82,7 +9,7 @@ def show(game, p):
     print("Others: " + ", ".join(f"{n}: {c} cards" for n, c in s["others"].items()))
     print(f"Top card: {s['top']}   |   Current color: {s['color']}")
     print("Direction: " + ("clockwise" if s["direction"] == 1 else "counter-clockwise"))
-    print("Your hand:")
+    print(f"Your hand ({p.username}):")
     for i, card in enumerate(p.hand):
         ok = game.playable(card) and (not game.has_drawn or card is game.drawn_card)
         note = ""
@@ -107,7 +34,7 @@ def try_catch(game, p):
     except ValueError as e:
         print(e)
         return
-    print(f"You caught {target.username}! They draw 2 cards.")
+    print(f"{p.username} caught {target.username}! They draw 2 cards.")
 
 
 def resolve_wild4(game, p):
@@ -209,20 +136,41 @@ def announce_start(game):
     print(f"{game.players[game.turn].username} starts.")
 
 
-def play_round(game, human):
+def play_round(game, bots):
+    # bots: {username: Bot}; every player not in it is a human
+    hot_seat = len(game.players) - len(bots) > 1
+    ready = None  # the human who is already at the keyboard
+
+    def human_ready(p):
+        nonlocal ready
+        if hot_seat and ready is not p:
+            input(f"\n>>> {p.username}, it's your turn. Press Enter when only you are looking at the screen...")
+        ready = p
+
     announce_start(game)
     if game.awaiting_color:
         p = game.first_target
-        color = ask_color() if p is human else best_color(p.hand)
+        if p.username in bots:
+            color = bots[p.username].choose_color(p.hand)
+        else:
+            human_ready(p)
+            print(f"Your hand ({p.username}):")
+            for i, card in enumerate(p.hand):
+                print(f"  {i}: {card}")
+            color = ask_color()
         game.choose_color(p, color)
         print(f"{p.username} chooses {color}")
 
     while game.winner is None:
         p = game.players[game.turn]
-        if p is human:
-            human_turn(game, p)
+        if p.username in bots:
+            bots[p.username].take_turn(game, p)
         else:
-            bot_turn(game, p)
+            human_ready(p)
+            human_turn(game, p)
+            if hot_seat:
+                print("\n" * 50)  # hide this hand from the next player
+                ready = None
 
 
 def show_scores(match):
@@ -231,32 +179,64 @@ def show_scores(match):
         print(f"  {name}: {score}")
 
 
-def main():
-    name = input("Your name: ").strip() or "You"
-    while name in ("Bot1", "Bot2", "Bot3"):
+def unique(name, taken):
+    while name in taken:
         name += "_"
+    return name
+
+
+def setup_seats():
+    # returns (names by seat, {bot name: Bot}); the host is always human
+    host = input("Your name (you are the host): ").strip() or "You"
     seat = input("Your seat (1-4, Enter = 1): ").strip()
     seat = int(seat) - 1 if seat in ("1", "2", "3", "4") else 0
 
-    bots = iter(["Bot1", "Bot2", "Bot3"])
-    names = [name if i == seat else next(bots) for i in range(4)]
+    names = [None] * 4
+    names[seat] = host
+    taken = {host}
+    is_bot = [False] * 4
+
+    for i in range(4):
+        if i == seat:
+            continue
+        kind = input(f"Seat {i + 1}: human or bot? (h/b, Enter = b): ").strip().lower()
+        if kind == "h":
+            name = input(f"Name for seat {i + 1}: ").strip() or f"Player{i + 1}"
+            name = unique(name, taken)
+            names[i] = name
+            taken.add(name)
+        else:
+            is_bot[i] = True
+
+    bots = {}
+    count = 0
+    for i in range(4):
+        if is_bot[i]:
+            count += 1
+            name = unique(f"Bot{count}", taken)
+            names[i] = name
+            taken.add(name)
+            bots[name] = Bot()
+    return names, bots
+
+
+def main():
+    names, bots = setup_seats()
     match = Match(names)
 
     while match.winner is None:
         game = match.new_round()
-        human = game.players[seat]
         print("\n" + "#" * 40)
         print(f"Round {match.rounds_played}")
-        play_round(game, human)
+        play_round(game, bots)
 
         points = match.finish_round()
         print("\n" + "=" * 40)
-        who = "You win" if game.winner is human else f"{game.winner.username} wins"
-        print(f"{who} the round and scores {points} points!")
+        print(f"{game.winner.username} wins the round and scores {points} points!")
         show_scores(match)
 
     print("\n" + "=" * 40)
-    print("You win the match!" if match.winner == name else f"{match.winner} wins the match!")
+    print(f"{match.winner} wins the match!")
 
 
 if __name__ == "__main__":
