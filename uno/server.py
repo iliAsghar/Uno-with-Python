@@ -9,7 +9,7 @@ from uno.bot import Bot
 from main import setup_seats, ask_int
 
 TURN_LIMIT = 120  # seconds to answer before a bot takes over
-
+ROUND_PAUSE = 6  # seconds the round result stays on screen
 
 class Disconnected(Exception):
     pass
@@ -95,6 +95,8 @@ class Server:
         self.game = None
         for bot in self.bots.values():
             bot.say = self.log    # bot messages go to every screen
+        self.srv = None
+        self.stopped = False
 
     # ---------- output ----------
     def log(self, text):
@@ -113,25 +115,42 @@ class Server:
             "playable": g.playable(c) and (not g.has_drawn or c is g.drawn_card),
             "illegal_wild4": c.value == "wild4" and not g.wild4_is_legal(p),
         } for c in p.hand]
+        s["seats"] = self.names
         return s
 
     # ---------- lobby ----------
     def _connected(self):
         return sum(conn.alive for conn in self.conns.values())
 
-    def wait_for_players(self, port):
-        expected = [n for n in self.names if n not in self.bots]
+    def push(self):
+        for p in self.game.players:
+            if p.username in self.conns and p.username not in self.bots:
+                self.conns[p.username].send({"type": "state", "view": self.view(p)})
+
+    def stop(self):
+        self.stopped = True
+        for conn in list(self.conns.values()):
+            conn.close()
+
+    def open(self, port):
         srv = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
         srv.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
-        srv.bind(("0.0.0.0", port))
-        srv.listen()
-        print(f"\nServer address: {local_ip()}   port: {port}")
-        print("Each human must run client.py and join with exactly one of these names:")
-        print("  " + ", ".join(expected))
-        print("(you, the host, also play through client.py: use 127.0.0.1)\n")
+        try:
+            srv.bind(("0.0.0.0", port))
+            srv.listen()
+        except OSError:
+            srv.close()
+            raise
+        srv.settimeout(0.5)  # lets stop() interrupt the lobby
+        self.srv = srv
 
-        while self._connected() < len(expected):
-            sock, _ = srv.accept()
+    def lobby(self):
+        expected = [n for n in self.names if n not in self.bots]
+        while self._connected() < len(expected) and not self.stopped:
+            try:
+                sock, _ = self.srv.accept()
+            except socket.timeout:
+                continue
             conn = Conn(sock)
             name = self._handshake(conn, expected)
             if name is None:
@@ -141,8 +160,22 @@ class Server:
             conn.send({"type": "joined", "name": name})
             conn.start()
             self.log(f"{name} joined ({self._connected()}/{len(expected)})")
-        srv.close()
+        self.srv.close()
+        if self.stopped:
+            return False
         self.log("Everybody is here, the game starts!")
+        return True
+
+    def serve(self):
+        if self.lobby():
+            self.run()
+
+    def wait_for_players(self, port):
+        self.open(port)
+        print(f"\nServer address: {local_ip()}   port: {port}")
+        print("Humans join with: "
+            + ", ".join(n for n in self.names if n not in self.bots))
+        self.lobby()
 
     def _handshake(self, conn, expected):
         conn.sock.settimeout(10)
@@ -263,7 +296,7 @@ class Server:
         if said_uno:
             self.log(f"{p.username} says UNO!")
 
-    def turn(self, p):
+    def _turn(self, p):
         name = p.username
         if self._gone(name):
             self.takeover(name)
@@ -277,6 +310,9 @@ class Server:
             self.takeover(name)
             self.bots[name].take_turn(self.game, p)  # finish the unfinished turn
 
+    def turn(self, p):
+        self._turn(p)
+        self.push()
     # ---------- rounds ----------
     def announce_start(self):
         g = self.game
@@ -319,32 +355,38 @@ class Server:
     def play_round(self):
         g = self.game
         self.announce_start()
+        self.push()
         if g.awaiting_color:
             self.first_color(g.first_target)
-        while g.winner is None:
+        while g.winner is None and not self.stopped:
             self.turn(g.players[g.turn])
-
-    def show_scores(self, match):
-        self.log(f"Scores (first to {match.target} wins):")
-        for name, score in sorted(match.scores.items(), key=lambda kv: -kv[1]):
-            self.log(f"  {name}: {score}")
 
     def run(self):
         match = Match(self.names)
-        while match.winner is None:
+        while match.winner is None and not self.stopped:
             self.game = match.new_round()
             self.log("\n" + "#" * 40)
             self.log(f"Round {match.rounds_played}")
             self.play_round()
+            if self.stopped:
+                return
             points = match.finish_round()
-            self.log("=" * 40)
             self.log(f"{self.game.winner.username} wins the round and scores {points} points!")
             self.show_scores(match)
+            for conn in self.conns.values():
+                conn.send({"type": "round_end", "winner": self.game.winner.username,
+                    "points": points, "scores": match.scores,
+                    "match_winner": match.winner})
+            if match.winner is None:
+                time.sleep(ROUND_PAUSE)
         self.log(f"{match.winner} wins the match!")
         for conn in self.conns.values():
             conn.send({"type": "end"})
             conn.close()
-
+    def show_scores(self, match):
+        self.log(f"Scores (first to {match.target} wins):")
+        for name, score in sorted(match.scores.items(), key=lambda kv: -kv[1]):
+            self.log(f"  {name}: {score}")
 
 def main():
     names, bots = setup_seats()

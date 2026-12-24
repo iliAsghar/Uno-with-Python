@@ -1,0 +1,468 @@
+import json
+import sys
+import threading
+
+from PySide6.QtCore import QObject, QPointF, QRect, Qt, Signal
+from PySide6.QtGui import QColor, QFont, QPainter
+from PySide6.QtNetwork import QTcpSocket
+from PySide6.QtWidgets import (
+    QApplication, QComboBox, QFormLayout, QHBoxLayout, QLineEdit, QListWidget,
+    QMessageBox, QPushButton, QSpinBox, QStackedWidget, QVBoxLayout, QWidget)
+
+from uno.bot import Bot
+from uno.card_art import COLORS, card_pixmap
+from uno.server import Server, local_ip
+
+CW, CH = 84, 124
+STYLE = """
+QWidget { background: #14453d; color: #fffaf0; font-size: 15px; }
+QPushButton { background: #fffaf0; color: #1c1c28; border: none;
+              border-radius: 8px; padding: 10px 18px; font-weight: bold; }
+QPushButton:hover { background: #f2b701; }
+QPushButton:focus { border: 2px solid #f2b701; }
+QLineEdit, QSpinBox, QComboBox, QListWidget {
+    background: #0f342e; border: 1px solid #3c7a6f; border-radius: 6px; padding: 6px; }
+"""
+
+
+def button(text, fn, style=""):
+    b = QPushButton(text)
+    b.clicked.connect(lambda _=False: fn())
+    if style:
+        b.setStyleSheet(style)
+    return b
+
+
+class Link(QObject):
+    """One connection to the server (one local human)."""
+    message = Signal(object)
+    closed = Signal()
+
+    def __init__(self, host, port, name):
+        super().__init__()
+        self.name, self.joined, self.dead = name, False, False
+        self.sock = QTcpSocket(self)
+        self.sock.connected.connect(
+            lambda: self.send({"type": "join", "name": name}))
+        self.sock.readyRead.connect(self._read)
+        self.sock.disconnected.connect(self._close)
+        self.sock.errorOccurred.connect(lambda _: self._close())
+        self.host, self.port = host, port
+
+    def open(self):
+        self.sock.connectToHost(self.host, self.port)
+
+    def send(self, msg):
+        self.sock.write((json.dumps(msg) + "\n").encode("utf-8"))
+
+    def _read(self):
+        while self.sock.canReadLine():
+            try:
+                msg = json.loads(bytes(self.sock.readLine().data()))
+            except ValueError:
+                continue
+            self.message.emit(msg)
+
+    def _close(self):
+        if not self.dead:
+            self.dead = True
+            self.closed.emit()
+
+
+class Table(QWidget):
+    def __init__(self, win):
+        super().__init__()
+        self.win = win
+        self.hits = []  # (rect, hand index or "deck")
+        self.setMinimumSize(760, 560)
+
+    def mousePressEvent(self, event):
+        for rect, what in reversed(self.hits):
+            if rect.contains(event.position().toPoint()):
+                self.win.clicked(what)
+                return
+
+    def text(self, p, rect, text, size=15, color="#fffaf0"):
+        font = QFont()
+        font.setPixelSize(size)
+        font.setBold(True)
+        p.setFont(font)
+        p.setPen(QColor(color))
+        p.drawText(rect, Qt.AlignCenter | Qt.TextWordWrap, text)
+
+    def paintEvent(self, _):
+        p = QPainter(self)
+        p.setRenderHint(QPainter.Antialiasing)
+        w, h, win = self.width(), self.height(), self.win
+        self.hits = []
+        p.setBrush(QColor("#1c5c50"))
+        p.setPen(Qt.NoPen)
+        p.drawEllipse(QRect(60, 60, w - 120, h - 180))
+
+        view = win.view
+        if view is None or win.cover or win.result:
+            self.text(p, self.rect().adjusted(60, 60, -60, -60), win.headline(), 26)
+            return
+
+        me, seats = view["you"], view["seats"]
+        counts = {**view["others"], me: len(view["hand"])}
+        start = seats.index(me)
+        order = [seats[(start + i) % 4] for i in range(4)]
+        spots = [(order[1], 90, h // 2 - 60), (order[2], w // 2, 70),
+                 (order[3], w - 90, h // 2 - 60)]
+        for name, x, y in spots:
+            n = counts[name]
+            step = min(14, 110 / max(1, n - 1))
+            left = x - (44 + step * (n - 1)) / 2
+            for i in range(n):
+                p.drawPixmap(int(left + i * step), y - 32, card_pixmap("back", 44, 64))
+            mark = "▶ " if view["turn"] == name else ""
+            self.text(p, QRect(x - 90, y + 36, 180, 24), f"{mark}{name}: {n}",
+                      color="#f2b701" if mark else "#fffaf0")
+
+        cx, cy = w // 2, h // 2 - 50
+        deck = QRect(cx - CW - 14, cy - CH // 2, CW, CH)
+        p.drawPixmap(deck.topLeft(), card_pixmap("back", CW, CH))
+        self.hits.append((deck, "deck"))
+        p.drawPixmap(cx + 14, cy - CH // 2, card_pixmap(view["top"], CW, CH))
+
+        color = view["color"]
+        p.setPen(Qt.NoPen)
+        p.setBrush(QColor(COLORS.get(color, "#1c1c28")))
+        p.drawEllipse(QPointF(cx + CW + 40, cy), 16, 16)
+        arrow = "↻ clockwise" if view["direction"] == 1 else "↺ counter-clockwise"
+        self.text(p, QRect(cx - 200, cy + CH // 2 + 6, 400, 24),
+                  f"{arrow}   Color: {color or 'not chosen'}")
+
+        hand = view["hand"]
+        n = len(hand)
+        step = min(CW + 6, (w - 40 - CW) / max(1, n - 1))
+        left = (w - (CW + step * (n - 1))) / 2
+        turn = win.pending is not None and win.pending["type"] == "turn"
+        for i, card in enumerate(hand):
+            playable = turn and card["playable"] and not win.hidden()
+            rect = QRect(int(left + i * step), h - CH - (30 if playable else 10), CW, CH)
+            face = "back" if win.hidden() else card["text"]
+            p.drawPixmap(rect.topLeft(), card_pixmap(face, CW, CH))
+            self.hits.append((rect, i))
+        mine = "▶ " if view["turn"] == me else ""
+        self.text(p, QRect(0, h - CH - 62, w, 24), f"{mine}{me}",
+                  color="#f2b701" if mine else "#fffaf0")
+
+
+class Window(QStackedWidget):
+    def __init__(self):
+        super().__init__()
+        self.setWindowTitle("UNO")
+        self.links, self.server = [], None
+        self.reset()
+        for page in (self.menu_page(), self.new_page(), self.join_page(), self.game_page()):
+            self.addWidget(page)
+
+    def reset(self):
+        self.view = self.pending = self.actor = self.result = None
+        self.wild = None
+        self.uno = self.cover = self.revealed = self.ended = False
+        self.notice = self.lobby_text = ""
+
+    # ---------- pages ----------
+    def centered(self, *items):
+        page, col = QWidget(), QVBoxLayout()
+        col.addStretch()
+        for item in items:
+            if isinstance(item, QWidget):
+                col.addWidget(item)
+            else:
+                col.addLayout(item)
+        col.addStretch()
+        row = QHBoxLayout(page)
+        row.addStretch()
+        row.addLayout(col)
+        row.addStretch()
+        return page
+
+    def menu_page(self):
+        return self.centered(
+            button("New game", lambda: self.setCurrentIndex(1)),
+            button("Join a game", lambda: self.setCurrentIndex(2)),
+            button("Quit", self.close))
+
+    def new_page(self):
+        form = QFormLayout()
+        self.host_name = QLineEdit("Host")
+        form.addRow("Your name", self.host_name)
+        self.seats = []
+        for i in range(2, 5):
+            kind, name = QComboBox(), QLineEdit(f"Player{i}")
+            kind.addItems(["Bot", "Human on this computer", "Human over network"])
+            name.setEnabled(False)
+            kind.currentIndexChanged.connect(
+                lambda k, n=name: n.setEnabled(k != 0))
+            row = QHBoxLayout()
+            row.addWidget(kind)
+            row.addWidget(name)
+            form.addRow(f"Seat {i}", row)
+            self.seats.append((kind, name))
+        self.host_port = QSpinBox(minimum=1, maximum=65535, value=5000)
+        form.addRow("Port", self.host_port)
+        return self.centered(form, button("Start game", self.start_game),
+                             button("Back", lambda: self.setCurrentIndex(0)))
+
+    def join_page(self):
+        form = QFormLayout()
+        self.address = QLineEdit("127.0.0.1")
+        self.port = QSpinBox(minimum=1, maximum=65535, value=5000)
+        self.join_name = QLineEdit()
+        form.addRow("Host address", self.address)
+        form.addRow("Port", self.port)
+        form.addRow("Your name (as the host set it)", self.join_name)
+        return self.centered(form, button("Join", self.join_game),
+                             button("Back", lambda: self.setCurrentIndex(0)))
+
+    def game_page(self):
+        page = QWidget()
+        self.table = Table(self)
+        self.log_list = QListWidget()
+        self.log_list.setWordWrap(True)
+        self.log_list.setFixedWidth(260)
+        self.actions = QHBoxLayout()
+        left = QVBoxLayout()
+        left.addWidget(self.table, 1)
+        left.addLayout(self.actions)
+        side = QVBoxLayout()
+        side.addWidget(self.log_list)
+        side.addWidget(button("Leave game", self.leave))
+        row = QHBoxLayout(page)
+        row.addLayout(left, 1)
+        row.addLayout(side)
+        return page
+
+    # ---------- starting ----------
+    def start_game(self):
+        names = [self.host_name.text().strip()]
+        local, bots, remote = [names[0]], {}, []
+        for i, (kind, edit) in enumerate(self.seats):
+            k = kind.currentIndex()
+            name = f"Bot{i + 1}" if k == 0 else edit.text().strip()
+            names.append(name)
+            if k == 0:
+                bots[name] = Bot()
+            elif k == 1:
+                local.append(name)
+            else:
+                remote.append(name)
+        if not all(names) or len(set(names)) != 4:
+            QMessageBox.warning(self, "UNO", "Give every seat a different name.")
+            return
+        port = self.host_port.value()
+        server = Server(names, bots)
+        try:
+            server.open(port)
+        except OSError as e:
+            QMessageBox.warning(self, "UNO", f"Can't use port {port}: {e}")
+            return
+        self.server = server
+        threading.Thread(target=server.serve, daemon=True).start()
+        info = "Starting..."
+        if remote:
+            info = (f"Waiting for: {', '.join(remote)}\n"
+                    f"Address: {local_ip()}   Port: {port}")
+        self.connect_players("127.0.0.1", port, local, info)
+
+    def join_game(self):
+        name = self.join_name.text().strip()
+        if name:
+            self.connect_players(self.address.text().strip(), self.port.value(),
+                                 [name], "Connecting...")
+
+    def connect_players(self, host, port, names, info):
+        self.reset()
+        self.lobby_text = info
+        self.log_list.clear()
+        self.links = [Link(host, port, n) for n in names]
+        self.setCurrentIndex(3)
+        self.refresh()
+        for link in self.links:
+            link.message.connect(lambda m, l=link: self.on_message(l, m))
+            link.closed.connect(lambda l=link: self.on_closed(l))
+            link.open()
+
+    def leave(self):
+        links, self.links = self.links, []
+        for link in links:
+            link.sock.abort()
+            link.deleteLater()
+        if self.server:
+            self.server.stop()
+            self.server = None
+        self.reset()
+        self.setCurrentIndex(0)
+
+    def closeEvent(self, event):
+        self.leave()
+        event.accept()
+
+    # ---------- messages ----------
+    def log(self, text):
+        self.log_list.addItem(text)
+        self.log_list.scrollToBottom()
+
+    def on_message(self, link, m):
+        if link not in self.links:
+            return
+        kind = m.get("type")
+        hot_seat = len(self.links) > 1
+        if kind == "log":
+            first = next((l for l in self.links if not l.dead), None)
+            private = m["text"].startswith("You drew")
+            if (private and not hot_seat) or (not private and link is first):
+                self.log(m["text"])
+            return
+        if kind == "error":
+            self.notice = m["text"]
+            self.log("! " + m["text"])
+        elif kind == "joined":
+            link.joined = True
+        elif kind == "state":
+            if self.pending or (self.result and self.result["match_winner"]):
+                return
+            self.view, self.result, self.revealed = m["view"], None, False
+        elif kind in ("turn", "challenge", "color"):
+            same = self.revealed and self.view and self.view["you"] == link.name
+            self.actor, self.pending, self.view = link, m, m["view"]
+            self.cover = hot_seat and not same
+            self.uno, self.wild = False, None
+        elif kind == "round_end":
+            self.result, self.pending = m, None
+        elif kind == "end":
+            self.ended = True
+        self.refresh()
+
+    def on_closed(self, link):
+        if link not in self.links or self.ended:
+            return
+        if not link.joined or all(l.dead for l in self.links):
+            text = self.notice or "Connection closed."
+            self.leave()
+            QMessageBox.warning(self, "UNO", text)
+            return
+        if self.actor is link:
+            self.pending, self.cover = None, False
+        self.log(f"{link.name} disconnected.")
+        self.refresh()
+
+    # ---------- actions ----------
+    def hidden(self):
+        return len(self.links) > 1 and (self.cover or not self.revealed)
+
+    def headline(self):
+        r = self.result
+        if r:
+            scores = "\n".join(f"{n}: {s}" for n, s in r["scores"].items())
+            top = (f"{r['match_winner']} wins the match!" if r["match_winner"]
+                   else f"{r['winner']} wins the round (+{r['points']})")
+            return f"{top}\n\n{scores}"
+        if self.cover:
+            return f"Pass the computer to {self.actor.name}"
+        return self.lobby_text
+
+    def send(self, msg):
+        self.actor.send(msg)
+        self.pending, self.wild, self.notice = None, None, ""
+        self.refresh()
+
+    def play(self, index, color=None):
+        self.send({"type": "action", "action": "play", "index": index,
+                   "color": color, "uno": self.uno})
+
+    def clicked(self, what):
+        if not self.pending or self.pending["type"] != "turn" or self.hidden():
+            return
+        if what == "deck":
+            if not self.view["has_drawn"]:
+                self.send({"action": "draw"})
+            return
+        card = self.view["hand"][what]
+        if not card["playable"]:
+            return
+        if card["wild"]:
+            self.wild = what
+            if card["illegal_wild4"]:
+                self.log("This +4 is a bluff: you can be challenged.")
+            self.refresh()
+        else:
+            self.play(what)
+
+    def reveal(self):
+        self.cover, self.revealed = False, True
+        self.refresh()
+
+    def toggle_uno(self):
+        self.uno = not self.uno
+        self.refresh()
+
+    def cancel_wild(self):
+        self.wild = None
+        self.refresh()
+
+    def color_buttons(self, fn):
+        return [button(c.title(), lambda c=c: fn(c),
+                       f"background: {COLORS[c]}; color: white;")
+                for c in ["red", "green", "blue", "yellow"]]
+
+    def refresh(self):
+        while self.actions.count():
+            item = self.actions.takeAt(0)
+            if item.widget():
+                item.widget().hide()
+                item.widget().deleteLater()
+        kind = self.pending["type"] if self.pending else None
+        items = []
+        act = lambda a: lambda: self.send({"action": a})
+        if self.result:
+            if self.result["match_winner"]:
+                items = [button("Back to menu", self.leave)]
+        elif self.cover:
+            items = [button("Show my cards", self.reveal)]
+        elif self.wild is not None:
+            items = self.color_buttons(lambda c: self.play(self.wild, c))
+            items.append(button("Cancel", self.cancel_wild))
+        elif kind == "color":
+            items = self.color_buttons(
+                lambda c: self.send({"action": "choose_color", "color": c}))
+        elif kind == "challenge":
+            self.log_once(f"{self.pending['offender']} played +4. Challenge?")
+            items = [button("Challenge", act("challenge")),
+                     button("Draw 4", act("accept")),
+                     button("Catch UNO", act("catch"))]
+        elif kind == "turn":
+            if self.view["has_drawn"]:
+                items = [button("Pass", act("pass"))]
+            else:
+                items = [button("Draw", act("draw")),
+                         button("Catch UNO", act("catch"))]
+            if len(self.view["hand"]) == 2:
+                items.append(button("UNO! ✓" if self.uno else "UNO!", self.toggle_uno))
+        self.actions.addStretch()
+        for item in items:
+            self.actions.addWidget(item)
+        self.actions.addStretch()
+        self.table.update()
+
+    def log_once(self, text):
+        last = self.log_list.item(self.log_list.count() - 1)
+        if not last or last.text() != text:
+            self.log(text)
+
+
+def main():
+    app = QApplication(sys.argv)
+    app.setStyleSheet(STYLE)
+    window = Window()
+    window.resize(1100, 700)
+    window.show()
+    sys.exit(app.exec())
+
+
+if __name__ == "__main__":
+    main()
