@@ -39,6 +39,22 @@ def ask_color():
         print("Invalid color.")
 
 
+def ask_port():
+    while True:
+        text = input("Port (Enter = 5000): ").strip()
+        if text == "":
+            return 5000
+        if text.isdecimal() and 1 <= int(text) <= 65535:
+            return int(text)
+        print("Please enter a number from 1 to 65535.")
+
+
+def show_hand(view):
+    print(f"Your hand ({view['you']}):")
+    for i, card in enumerate(view["hand"]):
+        print(f"  {i}: {card['text']}")
+
+
 def show(view):
     print("\n" + "-" * 40)
     print("Others: " + ", ".join(f"{n}: {c} cards" for n, c in view["others"].items()))
@@ -73,7 +89,7 @@ def do_turn(sock, view):
         if choice == "p":
             send(sock, {"action": "pass"})
             return
-        if choice.isdigit() and int(choice) < len(hand):
+        if choice.isdecimal() and int(choice) < len(hand):
             i = int(choice)
             card = hand[i]
             if not card["playable"]:
@@ -89,6 +105,7 @@ def do_turn(sock, view):
 def do_challenge(sock, msg):
     print("\n" + "-" * 40)
     print(f"{msg['offender']} played Wild Draw Four (color is now {msg['color']}).")
+    show_hand(msg["view"])
     while True:
         choice = input("Challenge it? (y = challenge, n = just draw 4, c = catch UNO): ").strip().lower()
         actions = {"y": "challenge", "n": "accept", "c": "catch"}
@@ -99,16 +116,14 @@ def do_challenge(sock, msg):
 
 
 def do_color(sock, view):
-    print(f"\nYour hand ({view['you']}):")
-    for i, card in enumerate(view["hand"]):
-        print(f"  {i}: {card['text']}")
+    print()
+    show_hand(view)
     send(sock, {"action": "choose_color", "color": ask_color()})
 
 
 def main():
     host = input("Host address (Enter = 127.0.0.1): ").strip() or "127.0.0.1"
-    port = input("Port (Enter = 5000): ").strip()
-    port = int(port) if port.isdigit() else 5000
+    port = ask_port()
     name = input("Your name (exactly as the host set it): ").strip()
 
     try:

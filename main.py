@@ -1,6 +1,6 @@
 from uno.match import Match
 from uno.deck import COLORS
-from bot import Bot
+from uno.bot import Bot
 
 
 def show(game, p):
@@ -18,6 +18,12 @@ def show(game, p):
             if card.value == "wild4" and not game.wild4_is_legal(p):
                 note += f" (illegal: you hold a {game.current_color} card, others can challenge)"
         print(f"  {i}: {card}{note}")
+
+
+def show_hand(p):
+    print(f"Your hand ({p.username}):")
+    for i, card in enumerate(p.hand):
+        print(f"  {i}: {card}")
 
 
 def ask_color():
@@ -42,6 +48,7 @@ def resolve_wild4(game, p):
     offender = game.pending_wild4[0]
     print("\n" + "-" * 40)
     print(f"{offender.username} played Wild Draw Four (color is now {game.current_color}).")
+    show_hand(p)
     while True:
         choice = input("Challenge it? (y = challenge, n = just draw 4, c = catch UNO): ").strip().lower()
         if choice == "c":
@@ -99,7 +106,7 @@ def human_turn(game, p):
                 print(e)
                 continue
 
-        if not (choice.isdigit() and int(choice) < len(p.hand)):
+        if not (choice.isdecimal() and int(choice) < len(p.hand)):
             print("Invalid choice.")
             continue
 
@@ -154,9 +161,7 @@ def play_round(game, bots):
             color = bots[p.username].choose_color(p.hand)
         else:
             human_ready(p)
-            print(f"Your hand ({p.username}):")
-            for i, card in enumerate(p.hand):
-                print(f"  {i}: {card}")
+            show_hand(p)
             color = ask_color()
         game.choose_color(p, color)
         print(f"{p.username} chooses {color}")
@@ -169,6 +174,7 @@ def play_round(game, bots):
             human_ready(p)
             human_turn(game, p)
             if hot_seat:
+                input("Press Enter to hide your hand...")
                 print("\n" * 50)  # hide this hand from the next player
                 ready = None
 
@@ -191,7 +197,7 @@ def ask_int(prompt, low, high, default):
         text = input(prompt).strip()
         if text == "":
             return default
-        if text.isdigit() and low <= int(text) <= high:
+        if text.isdecimal() and low <= int(text) <= high:
             return int(text)
         print(f"Please enter a number from {low} to {high}.")
 

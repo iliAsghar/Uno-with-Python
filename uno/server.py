@@ -5,8 +5,10 @@ import threading
 import time
 
 from uno.match import Match
-from bot import Bot
-from main import setup_seats
+from uno.bot import Bot
+from main import setup_seats, ask_int
+
+TURN_LIMIT = 120  # seconds to answer before a bot takes over
 
 
 class Disconnected(Exception):
@@ -37,6 +39,10 @@ class Conn:
             self.alive = False
             self.inbox.put(None)  # wakes up anyone waiting for a move
         try:
+            self.sock.shutdown(socket.SHUT_RDWR)  # makes sure the client notices
+        except OSError:
+            pass
+        try:
             self.sock.close()
         except OSError:
             pass
@@ -58,18 +64,16 @@ class Conn:
         finally:
             self.close()
 
-    def recv(self):
-        # wait for the next message; raises Disconnected if the client is gone
-        while True:
-            try:
-                msg = self.inbox.get(timeout=1)
-            except queue.Empty:
-                if not self.alive:
-                    raise Disconnected
-                continue
-            if msg is None:
-                raise Disconnected
-            return msg
+    def recv(self, timeout=TURN_LIMIT):
+        # raises Disconnected if the client is gone or takes too long
+        try:
+            msg = self.inbox.get(timeout=timeout)
+        except queue.Empty:
+            self.close()
+            raise Disconnected
+        if msg is None:
+            raise Disconnected
+        return msg
 
 
 def local_ip():
@@ -112,6 +116,9 @@ class Server:
         return s
 
     # ---------- lobby ----------
+    def _connected(self):
+        return sum(conn.alive for conn in self.conns.values())
+
     def wait_for_players(self, port):
         expected = [n for n in self.names if n not in self.bots]
         srv = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
@@ -123,7 +130,7 @@ class Server:
         print("  " + ", ".join(expected))
         print("(you, the host, also play through client.py: use 127.0.0.1)\n")
 
-        while len(self.conns) < len(expected):
+        while self._connected() < len(expected):
             sock, _ = srv.accept()
             conn = Conn(sock)
             name = self._handshake(conn, expected)
@@ -133,7 +140,7 @@ class Server:
             self.conns[name] = conn
             conn.send({"type": "joined", "name": name})
             conn.start()
-            self.log(f"{name} joined ({len(self.conns)}/{len(expected)})")
+            self.log(f"{name} joined ({self._connected()}/{len(expected)})")
         srv.close()
         self.log("Everybody is here, the game starts!")
 
@@ -141,15 +148,17 @@ class Server:
         conn.sock.settimeout(10)
         try:
             msg = json.loads(conn.reader.readline())
+            conn.sock.settimeout(None)
         except (OSError, ValueError):
             return None
-        conn.sock.settimeout(None)
-        name = str(msg.get("name", "")).strip() if isinstance(msg, dict) else ""
+        if not isinstance(msg, dict):
+            return None
+        name = str(msg.get("name", "")).strip()
         if msg.get("type") != "join" or name not in expected:
             conn.send({"type": "error",
                        "text": "Unknown name. Use one of: " + ", ".join(expected)})
             return None
-        if name in self.conns:
+        if name in self.conns and self.conns[name].alive:
             conn.send({"type": "error", "text": "That name already joined"})
             return None
         return name
@@ -160,7 +169,7 @@ class Server:
             return
         self.bots[name] = Bot(say=self.log)
         self.conns[name].close()
-        self.log(f"{name} disconnected, a bot takes over.")
+        self.log(f"{name} disconnected or timed out, a bot takes over.")
 
     def _gone(self, name):
         return name not in self.bots and not self.conns[name].alive
@@ -182,7 +191,7 @@ class Server:
             offender = g.pending_wild4[0]
             while True:
                 conn.send({"type": "challenge", "offender": offender.username,
-                           "color": g.current_color})
+                           "color": g.current_color, "view": self.view(p)})
                 act = conn.recv().get("action")
                 if act == "catch":
                     self.try_catch(p, conn)
@@ -339,8 +348,7 @@ class Server:
 
 def main():
     names, bots = setup_seats()
-    port = input("Port (Enter = 5000): ").strip()
-    port = int(port) if port.isdigit() else 5000
+    port = ask_int("Port (Enter = 5000): ", 1, 65535, 5000)
     server = Server(names, bots)
     server.wait_for_players(port)
     server.run()
