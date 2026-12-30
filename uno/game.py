@@ -27,7 +27,9 @@ class Game:
         self.direction = 1  # 1 or -1
         self.has_drawn = False
         self.drawn_card = None
-        self.winner = None
+        self.winner = None           # set only when the whole round is over
+        self.ranking = []            # players in finishing order (1st, 2nd, ...)
+        self.first_points = 0        # points of the player who went out first
 
         self.uno_target = None       # player who can be caught for forgetting UNO
         self.pending_wild4 = None    # (offender, was_legal) while a challenge is open
@@ -38,7 +40,13 @@ class Game:
 
     # ---------- helpers ----------
     def _next_index(self, steps=1):
-        return (self.turn + steps * self.direction) % len(self.players)
+        # players with no cards are out of the round and are not counted
+        i = self.turn
+        for _ in range(steps):
+            i = (i + self.direction) % len(self.players)
+            while not self.players[i].hand:
+                i = (i + self.direction) % len(self.players)
+        return i
 
     def _end_turn(self, steps=1):
         self.turn = self._next_index(steps)
@@ -128,8 +136,9 @@ class Game:
         self.discard.add_card(card)
         self.current_color = card.color or chosen_color
 
-        if not player.hand:
-            self.winner = player
+        finished = not player.hand
+        if finished:
+            self.ranking.append(player)
         elif len(player.hand) == 1 and not player.called_uno:
             self.uno_target = player  # can be caught until the next move
 
@@ -137,12 +146,14 @@ class Game:
             self._end_turn(2)
         elif card.value == "reverse":
             self.direction *= -1
-            self._end_turn()
+            # with two players left, reverse works like skip
+            two_left = sum(bool(p.hand) for p in self.players) == 2
+            self._end_turn(2 if two_left and not finished else 1)
         elif card.value == "draw2":
             self._give_cards(self.players[self._next_index()], 2)
             self._end_turn(2)
         elif card.value == "wild4":
-            if self.winner is not None:
+            if finished:
                 # last card: no challenge possible, the next player just draws
                 self._give_cards(self.players[self._next_index()], 4)
                 self._end_turn(2)
@@ -152,6 +163,20 @@ class Game:
                 self._end_turn()
         else:
             self._end_turn()
+
+        if finished:
+            self._after_finish()
+
+    def _after_finish(self):
+        # the first player out fixes the round points
+        if len(self.ranking) == 1:
+            self.first_points = sum(card.points
+                                    for p in self.players for card in p.hand)
+        # only one player still has cards: that player is last, the round is over
+        left = [p for p in self.players if p.hand]
+        if len(left) == 1:
+            self.ranking.append(left[0])
+            self.winner = self.ranking[0]
 
     def draw(self, player):
         self._check_move(player)
@@ -214,12 +239,10 @@ class Game:
 
     # ---------- scoring ----------
     def round_points(self):
-        # points the winner earns: all cards left in the other hands
+        # points of the first player: the other hands at the moment they went out
         if self.winner is None:
             raise ValueError("Round is not over")
-        return sum(card.points
-                   for p in self.players if p is not self.winner
-                   for card in p.hand)
+        return self.first_points
 
     # ---------- view ----------
     def state_for(self, player):
@@ -234,4 +257,5 @@ class Game:
             "pending_challenge": self.pending_wild4 is not None,
             "awaiting_color": self.awaiting_color,
             "winner": self.winner.username if self.winner else None,
+            "ranking": [p.username for p in self.ranking],
         }

@@ -14,6 +14,7 @@ from uno.card_art import COLORS, card_pixmap
 from uno.server import Server, local_ip
 
 CW, CH = 84, 124
+PLACES = ["1st", "2nd", "3rd", "4th"]
 STYLE = """
 QWidget { background: #14453d; color: #fffaf0; font-size: 15px; }
 QPushButton { background: #fffaf0; color: #1c1c28; border: none;
@@ -105,6 +106,7 @@ class Table(QWidget):
             return
 
         me, seats = view["you"], view["seats"]
+        ranking = view["ranking"]
         counts = {**view["others"], me: len(view["hand"])}
         start = seats.index(me)
         order = [seats[(start + i) % 4] for i in range(4)]
@@ -116,9 +118,14 @@ class Table(QWidget):
             left = x - (44 + step * (n - 1)) / 2
             for i in range(n):
                 p.drawPixmap(int(left + i * step), y - 32, card_pixmap("back", 44, 64))
-            mark = "▶ " if view["turn"] == name else ""
-            self.text(p, QRect(x - 90, y + 36, 180, 24), f"{mark}{name}: {n}",
-                      color="#f2b701" if mark else "#fffaf0")
+            if name in ranking:
+                label = f"★ {name}: {PLACES[ranking.index(name)]} place"
+                color = "#f2b701"
+            else:
+                mark = "▶ " if view["turn"] == name else ""
+                label = f"{mark}{name}: {n}"
+                color = "#f2b701" if mark else "#fffaf0"
+            self.text(p, QRect(x - 90, y + 36, 180, 24), label, color=color)
 
         cx, cy = w // 2, h // 2 - 50
         deck = QRect(cx - CW - 14, cy - CH // 2, CW, CH)
@@ -145,9 +152,14 @@ class Table(QWidget):
             face = "back" if win.hidden() else card["text"]
             p.drawPixmap(rect.topLeft(), card_pixmap(face, CW, CH))
             self.hits.append((rect, i))
-        mine = "▶ " if view["turn"] == me else ""
-        self.text(p, QRect(0, h - CH - 62, w, 24), f"{mine}{me}",
-                  color="#f2b701" if mine else "#fffaf0")
+        if me in ranking:
+            label = f"★ {me}: {PLACES[ranking.index(me)]} place"
+            color = "#f2b701"
+        else:
+            mine = "▶ " if view["turn"] == me else ""
+            label = f"{mine}{me}"
+            color = "#f2b701" if mine else "#fffaf0"
+        self.text(p, QRect(0, h - CH - 62, w, 24), label, color=color)
 
 
 class Window(QStackedWidget):
@@ -358,10 +370,12 @@ class Window(QStackedWidget):
     def headline(self):
         r = self.result
         if r:
-            scores = "\n".join(f"{n}: {s}" for n, s in r["scores"].items())
+            ranking = self.view["ranking"] if self.view else []
+            places = "\n".join(f"{PLACES[i]}: {n}" for i, n in enumerate(ranking))
+            scores = "   ".join(f"{n}: {s}" for n, s in r["scores"].items())
             top = (f"{r['match_winner']} wins the match!" if r["match_winner"]
                    else f"{r['winner']} wins the round (+{r['points']})")
-            return f"{top}\n\n{scores}"
+            return f"{top}\n\n{places}\n\nScores\n{scores}"
         if self.cover:
             return f"Pass the computer to {self.actor.name}"
         return self.lobby_text
