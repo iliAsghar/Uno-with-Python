@@ -3,7 +3,7 @@ import sys
 import threading
 
 from PySide6.QtCore import QObject, QPointF, QRect, Qt, QTimer, Signal
-from PySide6.QtGui import QColor, QFont, QPainter, QRadialGradient
+from PySide6.QtGui import QColor, QFont, QPainter, QRadialGradient, QShortcut, QKeySequence
 from PySide6.QtNetwork import QTcpSocket
 from PySide6.QtWidgets import (
     QApplication, QComboBox, QFormLayout, QHBoxLayout, QLineEdit, QListWidget,
@@ -163,7 +163,10 @@ class Table(QWidget):
         if win.drawn:
             self.paint_drawn(p)
             self.paint_banners(p, 16)
-        elif win.view is None or win.cover or win.result:
+        elif win.result:
+            self.paint_results(p)
+            self.paint_banners(p, 16)
+        elif win.view is None or win.cover:
             self.text(p, self.rect().adjusted(60, 60, -60, -60), win.headline(), 26)
             self.paint_banners(p, 16)
         else:
@@ -172,6 +175,72 @@ class Table(QWidget):
             piles_top = h // 2 - 50 - CH // 2
             count = len(win.banners)
             self.paint_banners(p, max(4, piles_top - 8 - count * BANNER_STEP))
+
+    def paint_results(self, p):
+        """Draw a polished end-of-round / match results panel."""
+        w, h, win = self.width(), self.height(), self.win
+        result = win.result or {}
+        ranking = (win.view or {}).get("ranking", [])
+        scores = result.get("scores", {})
+        winner = result.get("match_winner") or result.get("winner") or ""
+        is_match = bool(result.get("match_winner"))
+
+        panel_w = min(700, w - 70)
+        panel_h = min(470, h - 70)
+        panel = QRect((w - panel_w) // 2, (h - panel_h) // 2, panel_w, panel_h)
+        p.setPen(QColor(190, 225, 207, 95))
+        p.setBrush(QColor(8, 25, 27, 218))
+        p.drawRoundedRect(panel, 24, 24)
+        p.setPen(QColor(215, 190, 112, 210))
+        p.drawRoundedRect(panel.adjusted(7, 7, -7, -7), 19, 19)
+
+        title = "MATCH COMPLETE" if is_match else "ROUND RESULTS"
+        self.text(p, QRect(panel.left() + 25, panel.top() + 22, panel.width() - 50, 34),
+                  title, 17, "#d8c47e")
+        self.text(p, QRect(panel.left() + 30, panel.top() + 62, panel.width() - 60, 48),
+                  f"🏆  {winner} wins!" if winner else "Results", 27, "#f5f2e8")
+        if not is_match and result.get("points") is not None:
+            self.text(p, QRect(panel.left() + 30, panel.top() + 111, panel.width() - 60, 25),
+                      f"Round points: +{result['points']}", 14, "#b9d9ca")
+
+        table_top = panel.top() + 157
+        left = panel.left() + 35
+        right = panel.right() - 35
+        row_h = min(47, max(34, (panel.bottom() - table_top - 55) // 5))
+        col_rank = QRect(left, table_top, 85, row_h)
+        col_name = QRect(left + 85, table_top, max(160, panel.width() - 300), row_h)
+        col_score = QRect(right - 135, table_top, 135, row_h)
+        p.setPen(QColor(206, 226, 215, 100))
+        p.setBrush(QColor(55, 91, 78, 180))
+        p.drawRoundedRect(QRect(left, table_top, right - left, row_h), 9, 9)
+        self.text(p, col_rank, "RANK", 12, "#d8e8df")
+        self.text(p, col_name, "PLAYER", 12, "#d8e8df")
+        self.text(p, col_score, "SCORE", 12, "#d8e8df")
+
+        ordered = ranking[:] if ranking else list(scores.keys())
+        if winner and winner not in ordered:
+            ordered.insert(0, winner)
+        for index, name in enumerate(ordered[:4]):
+            y = table_top + row_h + 7 + index * (row_h + 5)
+            rect = QRect(left, y, right - left, row_h)
+            if index == 0:
+                fill = QColor(117, 105, 54, 100)
+                accent = "#f1d783"
+            else:
+                fill = QColor(226, 245, 235, 17)
+                accent = "#edf5f1"
+            p.setPen(QColor(195, 220, 205, 45))
+            p.setBrush(fill)
+            p.drawRoundedRect(rect, 8, 8)
+            place = ["1ST", "2ND", "3RD", "4TH"][index]
+            self.text(p, QRect(left, y, 85, row_h), place, 13, accent)
+            self.text(p, QRect(left + 85, y, max(160, panel.width() - 300), row_h),
+                      str(name), 14, accent)
+            score = scores.get(name, "—")
+            self.text(p, QRect(right - 135, y, 135, row_h), str(score), 14, accent)
+
+        self.text(p, QRect(panel.left() + 25, panel.bottom() - 42, panel.width() - 50, 25),
+                  "Press ENTER / SPACE / ESC to continue", 12, "#d8c47e")
 
     def paint_drawn(self, p):
         w, h, drawn = self.width(), self.height(), self.win.drawn
@@ -263,6 +332,10 @@ class Window(QStackedWidget):
         self.lang = "en"
         self.reset()
         self.build_pages()
+        # Keep the results screen visible until the player dismisses it.
+        for key in ("Return", "Enter", "Space", "Escape"):
+            shortcut = QShortcut(QKeySequence(key), self)
+            shortcut.activated.connect(self.dismiss_results)
 
     def tr(self, key):
         fa = {
@@ -299,6 +372,7 @@ class Window(QStackedWidget):
 
     def reset(self):
         self.view = self.pending = self.actor = self.result = None
+        self.queued_view = None
         self.wild = self.drawn = None
         self.uno = self.cover = self.revealed = self.ended = False
         self.notice = self.lobby_text = ""
@@ -463,6 +537,18 @@ class Window(QStackedWidget):
             link.closed.connect(lambda l=link: self.on_closed(l))
             link.open()
 
+    def dismiss_results(self):
+        if not self.result:
+            return
+        if self.result.get("match_winner"):
+            self.leave()
+            return
+        self.result = None
+        if self.queued_view is not None:
+            self.view = self.queued_view
+            self.queued_view = None
+        self.refresh()
+
     def leave(self):
         links, self.links = self.links, []
         for link in links:
@@ -519,9 +605,14 @@ class Window(QStackedWidget):
         elif kind == "joined":
             link.joined = True
         elif kind == "state":
-            if self.pending or (self.result and self.result["match_winner"]):
+            if self.result:
+                # The server may already send the next state. Hold it behind
+                # the results screen until the user presses a dismissal key.
+                self.queued_view = m["view"]
                 return
-            self.view, self.result, self.revealed = m["view"], None, False
+            if self.pending:
+                return
+            self.view, self.revealed = m["view"], False
         elif kind in ("turn", "challenge", "color"):
             same = self.revealed and self.view and self.view["you"] == link.name
             self.actor, self.pending, self.view = link, m, m["view"]
