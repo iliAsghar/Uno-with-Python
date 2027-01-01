@@ -19,62 +19,64 @@ BANNER_MS = 3000  # how long a message stays on the table
 BANNER_H, BANNER_STEP = 36, 40  # height of a message and distance between two
 ERROR_COLOR = "#ff8a80"
 STYLE = """
-/* Calm, premium glass-inspired palette: deep forest + muted mint + warm gold. */
+/* Modern, colorful UNO palette: deep indigo with vivid card-inspired accents. */
 QWidget {
-    color: #edf5f1;
+    color: #f7f7ff;
     font-family: "Segoe UI", "Noto Sans", sans-serif;
     font-size: 14px;
     background: transparent;
 }
 QStackedWidget, QWidget#appPage {
     background: qlineargradient(x1:0, y1:0, x2:1, y2:1,
-        stop:0 #0b2425, stop:0.48 #123b39, stop:1 #182c3a);
+        stop:0 #11152f, stop:0.48 #20245a, stop:1 #351d50);
 }
 QPushButton {
-    color: #f2f7f4;
-    background-color: rgba(224, 244, 237, 24);
-    border: 1px solid rgba(206, 237, 225, 78);
-    border-bottom: 2px solid rgba(8, 25, 27, 110);
-    border-radius: 13px;
+    color: #ffffff;
+    background: qlineargradient(x1:0, y1:0, x2:1, y2:1,
+        stop:0 rgba(75, 91, 190, 220), stop:1 rgba(133, 62, 160, 220));
+    border: 1px solid rgba(190, 195, 255, 150);
+    border-bottom: 3px solid rgba(12, 14, 43, 180);
+    border-radius: 14px;
     padding: 11px 20px;
     min-height: 20px;
     font-size: 14px;
-    font-weight: 600;
+    font-weight: 700;
 }
 QPushButton:hover {
-    background-color: rgba(117, 190, 165, 58);
-    border: 1px solid rgba(193, 239, 218, 145);
+    background: qlineargradient(x1:0, y1:0, x2:1, y2:1,
+        stop:0 #5268e8, stop:1 #b34bc5);
+    border: 1px solid #d9d7ff;
 }
 QPushButton:pressed {
-    background-color: rgba(72, 145, 125, 100);
+    background: #343d9c;
     padding-top: 12px;
 }
-QPushButton:focus { border: 1px solid #d5bd75; }
+QPushButton:focus { border: 2px solid #ffe066; }
 QLineEdit, QSpinBox, QComboBox, QListWidget {
-    color: #f0f6f2;
-    background-color: rgba(5, 22, 25, 105);
-    border: 1px solid rgba(175, 218, 202, 72);
+    color: #fbfaff;
+    background-color: rgba(13, 17, 48, 205);
+    border: 1px solid rgba(151, 164, 255, 125);
     border-radius: 11px;
     padding: 9px 11px;
-    selection-background-color: #477f70;
+    selection-background-color: #596be8;
     selection-color: white;
 }
 QLineEdit:focus, QSpinBox:focus, QComboBox:focus {
-    border: 1px solid rgba(220, 196, 125, 190);
-    background-color: rgba(8, 30, 31, 175);
+    border: 1px solid #ffcf5a;
+    background-color: rgba(24, 28, 76, 235);
 }
 QComboBox::drop-down { border: 0; width: 24px; }
 QComboBox QAbstractItemView {
-    color: #edf5f1; background: #173b3a;
-    selection-background-color: #426f62; border: 1px solid #527d70;
+    color: #fbfaff; background: #25275d;
+    selection-background-color: #596be8; border: 1px solid #7d85df;
 }
 QListWidget {
-    background-color: rgba(7, 25, 28, 150);
-    border: 1px solid rgba(173, 215, 199, 65);
+    background-color: rgba(13, 17, 48, 205);
+    border: 1px solid rgba(151, 164, 255, 110);
     padding: 10px;
 }
-QListWidget::item { padding: 7px 5px; border-bottom: 1px solid rgba(190, 220, 208, 20); }
-QLabel { color: #eaf3ee; }
+QListWidget::item { padding: 7px 5px; border-bottom: 1px solid rgba(190, 190, 255, 35); }
+QLabel { color: #f7f7ff; }
 """
 
 
@@ -149,16 +151,18 @@ class Table(QWidget):
         w, h, win = self.width(), self.height(), self.win
         self.hits = []
         board = QRect(60, 60, w - 120, h - 180)
-        glow = QRadialGradient(board.center(), max(board.width(), board.height()) * 0.62)
-        glow.setColorAt(0.0, QColor(43, 101, 87, 225))
-        glow.setColorAt(0.72, QColor(25, 75, 68, 220))
-        glow.setColorAt(1.0, QColor(13, 48, 48, 205))
+        glow = QRadialGradient(board.center(), max(board.width(), board.height()) * 0.68)
+        glow.setColorAt(0.0, QColor(43, 91, 145, 245))
+        glow.setColorAt(0.58, QColor(35, 57, 119, 238))
+        glow.setColorAt(1.0, QColor(25, 27, 72, 225))
         p.setBrush(glow)
-        p.setPen(QColor(177, 220, 199, 48))
+        p.setPen(QColor(100, 224, 255, 105))
         p.drawEllipse(board)
-        p.setPen(QColor(205, 230, 214, 22))
+        p.setPen(QColor(255, 92, 143, 95))
         p.setBrush(Qt.NoBrush)
         p.drawEllipse(board.adjusted(9, 9, -9, -9))
+        p.setPen(QColor(255, 210, 91, 45))
+        p.drawEllipse(board.adjusted(18, 18, -18, -18))
 
         if win.drawn:
             self.paint_drawn(p)
@@ -189,14 +193,14 @@ class Table(QWidget):
         panel_h = min(470, h - 70)
         panel = QRect((w - panel_w) // 2, (h - panel_h) // 2, panel_w, panel_h)
         p.setPen(QColor(190, 225, 207, 95))
-        p.setBrush(QColor(8, 25, 27, 218))
+        p.setBrush(QColor(13, 17, 48, 235))
         p.drawRoundedRect(panel, 24, 24)
-        p.setPen(QColor(215, 190, 112, 210))
+        p.setPen(QColor(111, 220, 255, 210))
         p.drawRoundedRect(panel.adjusted(7, 7, -7, -7), 19, 19)
 
         title = "MATCH COMPLETE" if is_match else "ROUND RESULTS"
         self.text(p, QRect(panel.left() + 25, panel.top() + 22, panel.width() - 50, 34),
-                  title, 17, "#d8c47e")
+                  title, 17, "#ffe066")
         self.text(p, QRect(panel.left() + 30, panel.top() + 62, panel.width() - 60, 48),
                   f"🏆  {winner} wins!" if winner else "Results", 27, "#f5f2e8")
         if not is_match and result.get("points") is not None:
@@ -211,7 +215,7 @@ class Table(QWidget):
         col_name = QRect(left + 85, table_top, max(160, panel.width() - 300), row_h)
         col_score = QRect(right - 135, table_top, 135, row_h)
         p.setPen(QColor(206, 226, 215, 100))
-        p.setBrush(QColor(55, 91, 78, 180))
+        p.setBrush(QColor(59, 72, 151, 205))
         p.drawRoundedRect(QRect(left, table_top, right - left, row_h), 9, 9)
         self.text(p, col_rank, "RANK", 12, "#d8e8df")
         self.text(p, col_name, "PLAYER", 12, "#d8e8df")
@@ -224,8 +228,8 @@ class Table(QWidget):
             y = table_top + row_h + 7 + index * (row_h + 5)
             rect = QRect(left, y, right - left, row_h)
             if index == 0:
-                fill = QColor(117, 105, 54, 100)
-                accent = "#f1d783"
+                fill = QColor(111, 76, 155, 150)
+                accent = "#ffe066"
             else:
                 fill = QColor(226, 245, 235, 17)
                 accent = "#edf5f1"
@@ -240,7 +244,7 @@ class Table(QWidget):
             self.text(p, QRect(right - 135, y, 135, row_h), str(score), 14, accent)
 
         self.text(p, QRect(panel.left() + 25, panel.bottom() - 42, panel.width() - 50, 25),
-                  "Press ENTER / SPACE / ESC to continue", 12, "#d8c47e")
+                  "Press ENTER / SPACE / ESC to continue", 12, "#ffe066")
 
     def paint_drawn(self, p):
         w, h, drawn = self.width(), self.height(), self.win.drawn
@@ -401,11 +405,11 @@ class Window(QStackedWidget):
     def menu_page(self):
         title = QLabel("UNO")
         title.setAlignment(Qt.AlignCenter)
-        title.setStyleSheet("font-size: 58px; font-weight: 900; letter-spacing: 5px; color: #f2d27a;")
+        title.setStyleSheet("font-size: 58px; font-weight: 900; letter-spacing: 5px; color: #ffe066;")
 
         credits = QLabel("Amirreza Abbasi Nasab  ·  Ali Haghshenas")
         credits.setAlignment(Qt.AlignCenter)
-        credits.setStyleSheet("font-size: 12px; color: rgba(237,245,241,175); padding: 4px;")
+        credits.setStyleSheet("font-size: 12px; color: rgba(224,228,255,205); padding: 4px;")
 
         language_label = QLabel(self.tr("Choose language"))
         language_label.setStyleSheet("color: #c6dcd2; font-size: 12px;")
