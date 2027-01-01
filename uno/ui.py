@@ -3,7 +3,7 @@ import sys
 import threading
 
 from PySide6.QtCore import QObject, QPointF, QRect, Qt, QTimer, Signal
-from PySide6.QtGui import QColor, QFont, QPainter
+from PySide6.QtGui import QColor, QFont, QPainter, QRadialGradient
 from PySide6.QtNetwork import QTcpSocket
 from PySide6.QtWidgets import (
     QApplication, QComboBox, QFormLayout, QHBoxLayout, QLineEdit, QListWidget,
@@ -19,13 +19,62 @@ BANNER_MS = 3000  # how long a message stays on the table
 BANNER_H, BANNER_STEP = 36, 40  # height of a message and distance between two
 ERROR_COLOR = "#ff8a80"
 STYLE = """
-QWidget { background: #14453d; color: #fffaf0; font-size: 15px; }
-QPushButton { background: #fffaf0; color: #1c1c28; border: none;
-              border-radius: 8px; padding: 10px 18px; font-weight: bold; }
-QPushButton:hover { background: #f2b701; }
-QPushButton:focus { border: 2px solid #f2b701; }
+/* Calm, premium glass-inspired palette: deep forest + muted mint + warm gold. */
+QWidget {
+    color: #edf5f1;
+    font-family: "Segoe UI", "Noto Sans", sans-serif;
+    font-size: 14px;
+    background: transparent;
+}
+QStackedWidget, QWidget#appPage {
+    background: qlineargradient(x1:0, y1:0, x2:1, y2:1,
+        stop:0 #0b2425, stop:0.48 #123b39, stop:1 #182c3a);
+}
+QPushButton {
+    color: #f2f7f4;
+    background-color: rgba(224, 244, 237, 24);
+    border: 1px solid rgba(206, 237, 225, 78);
+    border-bottom: 2px solid rgba(8, 25, 27, 110);
+    border-radius: 13px;
+    padding: 11px 20px;
+    min-height: 20px;
+    font-size: 14px;
+    font-weight: 600;
+}
+QPushButton:hover {
+    background-color: rgba(117, 190, 165, 58);
+    border: 1px solid rgba(193, 239, 218, 145);
+}
+QPushButton:pressed {
+    background-color: rgba(72, 145, 125, 100);
+    padding-top: 12px;
+}
+QPushButton:focus { border: 1px solid #d5bd75; }
 QLineEdit, QSpinBox, QComboBox, QListWidget {
-    background: #0f342e; border: 1px solid #3c7a6f; border-radius: 6px; padding: 6px; }
+    color: #f0f6f2;
+    background-color: rgba(5, 22, 25, 105);
+    border: 1px solid rgba(175, 218, 202, 72);
+    border-radius: 11px;
+    padding: 9px 11px;
+    selection-background-color: #477f70;
+    selection-color: white;
+}
+QLineEdit:focus, QSpinBox:focus, QComboBox:focus {
+    border: 1px solid rgba(220, 196, 125, 190);
+    background-color: rgba(8, 30, 31, 175);
+}
+QComboBox::drop-down { border: 0; width: 24px; }
+QComboBox QAbstractItemView {
+    color: #edf5f1; background: #173b3a;
+    selection-background-color: #426f62; border: 1px solid #527d70;
+}
+QListWidget {
+    background-color: rgba(7, 25, 28, 150);
+    border: 1px solid rgba(173, 215, 199, 65);
+    padding: 10px;
+}
+QListWidget::item { padding: 7px 5px; border-bottom: 1px solid rgba(190, 220, 208, 20); }
+QLabel { color: #eaf3ee; }
 """
 
 
@@ -99,9 +148,17 @@ class Table(QWidget):
         p.setRenderHint(QPainter.Antialiasing)
         w, h, win = self.width(), self.height(), self.win
         self.hits = []
-        p.setBrush(QColor("#1c5c50"))
-        p.setPen(Qt.NoPen)
-        p.drawEllipse(QRect(60, 60, w - 120, h - 180))
+        board = QRect(60, 60, w - 120, h - 180)
+        glow = QRadialGradient(board.center(), max(board.width(), board.height()) * 0.62)
+        glow.setColorAt(0.0, QColor(43, 101, 87, 225))
+        glow.setColorAt(0.72, QColor(25, 75, 68, 220))
+        glow.setColorAt(1.0, QColor(13, 48, 48, 205))
+        p.setBrush(glow)
+        p.setPen(QColor(177, 220, 199, 48))
+        p.drawEllipse(board)
+        p.setPen(QColor(205, 230, 214, 22))
+        p.setBrush(Qt.NoBrush)
+        p.drawEllipse(board.adjusted(9, 9, -9, -9))
 
         if win.drawn:
             self.paint_drawn(p)
@@ -200,7 +257,8 @@ class Table(QWidget):
 class Window(QStackedWidget):
     def __init__(self):
         super().__init__()
-        self.setWindowTitle("UNO")
+        self.setWindowTitle("UNO  ·  Tabletop")
+        self.setMinimumSize(900, 620)
         self.links, self.server = [], None
         self.reset()
         for page in (self.menu_page(), self.new_page(), self.join_page(), self.game_page()):
@@ -216,6 +274,9 @@ class Window(QStackedWidget):
     # ---------- pages ----------
     def centered(self, *items):
         page, col = QWidget(), QVBoxLayout()
+        page.setObjectName("appPage")
+        col.setContentsMargins(34, 30, 34, 30)
+        col.setSpacing(15)
         col.addStretch()
         for item in items:
             if isinstance(item, QWidget):
@@ -225,6 +286,7 @@ class Window(QStackedWidget):
         col.addStretch()
         row = QHBoxLayout(page)
         row.addStretch()
+        col.setSpacing(16)
         row.addLayout(col)
         row.addStretch()
         return page
@@ -237,6 +299,9 @@ class Window(QStackedWidget):
 
     def new_page(self):
         form = QFormLayout()
+        form.setContentsMargins(26, 22, 26, 22)
+        form.setHorizontalSpacing(18)
+        form.setVerticalSpacing(13)
         self.host_name = QLineEdit("Host")
         form.addRow("Your name", self.host_name)
         self.seats = []
@@ -258,6 +323,9 @@ class Window(QStackedWidget):
 
     def join_page(self):
         form = QFormLayout()
+        form.setContentsMargins(26, 22, 26, 22)
+        form.setHorizontalSpacing(18)
+        form.setVerticalSpacing(15)
         self.address = QLineEdit("127.0.0.1")
         self.port = QSpinBox(minimum=1, maximum=65535, value=5000)
         self.join_name = QLineEdit()
@@ -269,18 +337,24 @@ class Window(QStackedWidget):
 
     def game_page(self):
         page = QWidget()
+        page.setObjectName("appPage")
         self.table = Table(self)
         self.log_list = QListWidget()
         self.log_list.setWordWrap(True)
-        self.log_list.setFixedWidth(260)
+        self.log_list.setFixedWidth(270)
+        self.log_list.setMinimumWidth(230)
         self.actions = QHBoxLayout()
         left = QVBoxLayout()
         left.addWidget(self.table, 1)
         left.addLayout(self.actions)
         side = QVBoxLayout()
+        side.setContentsMargins(10, 12, 14, 12)
+        side.setSpacing(12)
         side.addWidget(self.log_list)
         side.addWidget(button("Leave game", self.leave))
         row = QHBoxLayout(page)
+        row.setContentsMargins(16, 14, 16, 14)
+        row.setSpacing(14)
         row.addLayout(left, 1)
         row.addLayout(side)
         return page
@@ -538,7 +612,7 @@ def main():
     app = QApplication(sys.argv)
     app.setStyleSheet(STYLE)
     window = Window()
-    window.resize(1100, 700)
+    window.resize(1180, 760)
     window.show()
     sys.exit(app.exec())
 
