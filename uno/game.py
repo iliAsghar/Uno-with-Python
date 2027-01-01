@@ -2,6 +2,8 @@ from uno.deck import Deck, COLORS
 from uno.player import Player
 from uno.discard_pile import Discard_pile
 
+PLACES = ["1st", "2nd", "3rd", "4th"]
+
 
 class Game:
     def __init__(self, names, first=0):
@@ -30,6 +32,7 @@ class Game:
         self.winner = None           # set only when the whole round is over
         self.ranking = []            # players in finishing order (1st, 2nd, ...)
         self.first_points = 0        # points of the player who went out first
+        self.events = []             # short messages for the screen
 
         self.uno_target = None       # player who can be caught for forgetting UNO
         self.pending_wild4 = None    # (offender, was_legal) while a challenge is open
@@ -72,6 +75,7 @@ class Game:
         if card.value == "skip":
             self.first_effect = "skip"
             self.first_target = self.players[self.turn]
+            self.events.append(f"{self.first_target.username}'s turn is skipped")
             self._end_turn()
         elif card.value == "reverse":
             self.first_effect = "reverse"
@@ -81,6 +85,8 @@ class Game:
             self.first_effect = "draw2"
             self.first_target = self.players[self.turn]
             self._give_cards(self.first_target, 2)
+            self.events.append(
+                f"{self.first_target.username} draws 2 and is skipped")
             self._end_turn()
         elif card.value == "wild":
             self.first_effect = "wild"
@@ -139,23 +145,43 @@ class Game:
         finished = not player.hand
         if finished:
             self.ranking.append(player)
-        elif len(player.hand) == 1 and not player.called_uno:
-            self.uno_target = player  # can be caught until the next move
+            place = PLACES[len(self.ranking) - 1]
+            self.events.append(f"{player.username} takes {place} place!")
+        elif len(player.hand) == 1:
+            if player.called_uno:
+                self.events.append(f"{player.username} says UNO!")
+            else:
+                self.uno_target = player  # can be caught until the next move
+
+        # skip messages only make sense if the round goes on
+        goes_on = sum(bool(p.hand) for p in self.players) > 1
 
         if card.value == "skip":
+            if goes_on:
+                victim = self.players[self._next_index()]
+                self.events.append(f"{victim.username}'s turn is skipped")
             self._end_turn(2)
         elif card.value == "reverse":
             self.direction *= -1
             # with two players left, reverse works like skip
             two_left = sum(bool(p.hand) for p in self.players) == 2
+            if two_left and not finished:
+                victim = self.players[self._next_index()]
+                self.events.append(f"{victim.username}'s turn is skipped")
             self._end_turn(2 if two_left and not finished else 1)
         elif card.value == "draw2":
-            self._give_cards(self.players[self._next_index()], 2)
+            victim = self.players[self._next_index()]
+            self._give_cards(victim, 2)
+            if goes_on:
+                self.events.append(f"{victim.username} draws 2 and is skipped")
             self._end_turn(2)
         elif card.value == "wild4":
             if finished:
                 # last card: no challenge possible, the next player just draws
-                self._give_cards(self.players[self._next_index()], 4)
+                victim = self.players[self._next_index()]
+                self._give_cards(victim, 4)
+                if goes_on:
+                    self.events.append(f"{victim.username} draws 4 and is skipped")
                 self._end_turn(2)
             else:
                 # the next player may challenge before drawing
@@ -177,6 +203,8 @@ class Game:
         if len(left) == 1:
             self.ranking.append(left[0])
             self.winner = self.ranking[0]
+            place = PLACES[len(self.ranking) - 1]
+            self.events.append(f"{left[0].username} takes {place} place")
 
     def draw(self, player):
         self._check_move(player)
@@ -192,6 +220,7 @@ class Game:
         self._check_move(player)
         if not self.has_drawn:
             raise ValueError("Draw a card first")
+        self.events.append(f"{player.username} passes")
         self._end_turn()
 
     def call_uno(self, player):
@@ -210,6 +239,8 @@ class Game:
             raise ValueError("Nobody to catch")
         self._give_cards(target, 2)
         self.uno_target = None
+        self.events.append(
+            f"{catcher.username} caught {target.username}: no UNO! (+2)")
         return target
 
     def challenge(self, player):
@@ -222,9 +253,12 @@ class Game:
         self.uno_target = None
         if legal:
             self._give_cards(player, 6)  # 4 + 2 penalty, and the turn is lost
+            self.events.append(
+                f"Challenge failed: {player.username} draws 6 and is skipped")
             self._end_turn()
             return False
         self._give_cards(offender, 4)  # the challenger keeps the turn
+        self.events.append(f"Challenge works: {offender.username} draws 4")
         return True
 
     def accept_draw4(self, player):
@@ -235,6 +269,7 @@ class Game:
         self.pending_wild4 = None
         self.uno_target = None
         self._give_cards(player, 4)
+        self.events.append(f"{player.username} draws 4 and is skipped")
         self._end_turn()
 
     # ---------- scoring ----------

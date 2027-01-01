@@ -8,17 +8,32 @@ from uno.match import Match
 from uno.bot import Bot
 from main import setup_seats, ask_int
 
-TURN_LIMIT = 120  # seconds to answer before a bot takes over
 ROUND_PAUSE = 6  # seconds the round result stays on screen
 
 class Disconnected(Exception):
     pass
 
 
+def keep_alive(sock):
+    # there is no turn time limit, so let TCP find connections that died silently
+    try:
+        sock.setsockopt(socket.SOL_SOCKET, socket.SO_KEEPALIVE, 1)
+        if hasattr(socket, "SIO_KEEPALIVE_VALS"):  # Windows (milliseconds)
+            sock.ioctl(socket.SIO_KEEPALIVE_VALS, (1, 30_000, 5_000))
+        else:
+            for opt, value in (("TCP_KEEPIDLE", 30), ("TCP_KEEPINTVL", 5),
+                               ("TCP_KEEPCNT", 4)):
+                if hasattr(socket, opt):
+                    sock.setsockopt(socket.IPPROTO_TCP, getattr(socket, opt), value)
+    except OSError:
+        pass
+
+
 class Conn:
     # one connected client: a reader thread fills the inbox with its messages
     def __init__(self, sock):
         self.sock = sock
+        keep_alive(sock)
         self.reader = sock.makefile("r", encoding="utf-8")
         self.inbox = queue.Queue()
         self.alive = True
@@ -64,16 +79,16 @@ class Conn:
         finally:
             self.close()
 
-    def recv(self, timeout=TURN_LIMIT):
-        # raises Disconnected if the client is gone or takes too long
-        try:
-            msg = self.inbox.get(timeout=timeout)
-        except queue.Empty:
-            self.close()
-            raise Disconnected
-        if msg is None:
-            raise Disconnected
-        return msg
+    def recv(self):
+        # waits as long as the player needs; raises Disconnected if the client is gone
+        while True:
+            try:
+                msg = self.inbox.get(timeout=1)  # short waits keep Ctrl+C working
+            except queue.Empty:
+                continue
+            if msg is None:
+                raise Disconnected
+            return msg
 
 
 def local_ip():
@@ -104,6 +119,13 @@ class Server:
         for conn in self.conns.values():
             conn.send({"type": "log", "text": text})
 
+    def flush_events(self):
+        # short messages that the UI shows in the middle of the table
+        events, self.game.events = self.game.events, []
+        for text in events:
+            for conn in self.conns.values():
+                conn.send({"type": "notice", "text": text})
+
     def view(self, p):
         g = self.game
         s = g.state_for(p)
@@ -123,6 +145,7 @@ class Server:
         return sum(conn.alive for conn in self.conns.values())
 
     def push(self):
+        self.flush_events()
         for p in self.game.players:
             if p.username in self.conns and p.username not in self.bots:
                 self.conns[p.username].send({"type": "state", "view": self.view(p)})
@@ -202,7 +225,7 @@ class Server:
             return
         self.bots[name] = Bot(say=self.log)
         self.conns[name].close()
-        self.log(f"{name} disconnected or timed out, a bot takes over.")
+        self.log(f"{name} disconnected, a bot takes over.")
 
     def _gone(self, name):
         return name not in self.bots and not self.conns[name].alive
@@ -215,6 +238,7 @@ class Server:
             conn.send({"type": "error", "text": str(e)})
             return
         self.log(f"{p.username} caught {target.username}! They draw 2 cards.")
+        self.flush_events()
 
     def human_turn(self, p, conn):
         g = self.game
@@ -244,6 +268,7 @@ class Server:
                     conn.send({"type": "error", "text": "Invalid choice."})
 
         while True:
+            self.flush_events()
             conn.send({"type": "turn", "view": self.view(p)})
             msg = conn.recv()
             act = msg.get("action")
@@ -255,7 +280,11 @@ class Server:
                     card = g.drawn_card
                     self.log(f"{name} draws a card")
                     conn.send({"type": "log", "text": f"You drew: {card}"})
-                    if card is None or not g.playable(card):
+                    playable = card is not None and g.playable(card)
+                    if card is not None:
+                        conn.send({"type": "drawn", "card": str(card),
+                                   "playable": playable})
+                    if not playable:
                         conn.send({"type": "log",
                                    "text": "You can't play it, turn passes."})
                         g.pass_turn(p)
@@ -313,6 +342,7 @@ class Server:
     def turn(self, p):
         self._turn(p)
         self.push()
+
     # ---------- rounds ----------
     def announce_start(self):
         g = self.game
@@ -383,6 +413,7 @@ class Server:
         for conn in self.conns.values():
             conn.send({"type": "end"})
             conn.close()
+
     def show_scores(self, match):
         self.log(f"Scores (first to {match.target} wins):")
         for name, score in sorted(match.scores.items(), key=lambda kv: -kv[1]):

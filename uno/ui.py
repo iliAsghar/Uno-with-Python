@@ -2,7 +2,7 @@ import json
 import sys
 import threading
 
-from PySide6.QtCore import QObject, QPointF, QRect, Qt, Signal
+from PySide6.QtCore import QObject, QPointF, QRect, Qt, QTimer, Signal
 from PySide6.QtGui import QColor, QFont, QPainter
 from PySide6.QtNetwork import QTcpSocket
 from PySide6.QtWidgets import (
@@ -15,6 +15,8 @@ from uno.server import Server, local_ip
 
 CW, CH = 84, 124
 PLACES = ["1st", "2nd", "3rd", "4th"]
+BANNER_MS = 3000  # how long a message stays in the middle of the table
+ERROR_COLOR = "#ff8a80"
 STYLE = """
 QWidget { background: #14453d; color: #fffaf0; font-size: 15px; }
 QPushButton { background: #fffaf0; color: #1c1c28; border: none;
@@ -100,11 +102,41 @@ class Table(QWidget):
         p.setPen(Qt.NoPen)
         p.drawEllipse(QRect(60, 60, w - 120, h - 180))
 
-        view = win.view
-        if view is None or win.cover or win.result:
+        if win.drawn:
+            self.paint_drawn(p)
+            self.paint_banners(p, 16)
+        elif win.view is None or win.cover or win.result:
             self.text(p, self.rect().adjusted(60, 60, -60, -60), win.headline(), 26)
-            return
+            self.paint_banners(p, 16)
+        else:
+            self.paint_game(p)
+            count = len(win.banners)
+            self.paint_banners(p, h // 2 - 50 - count * 26)
 
+    def paint_drawn(self, p):
+        w, h, drawn = self.width(), self.height(), self.win.drawn
+        cw, ch = CW * 3 // 2, CH * 3 // 2
+        top = h // 2 - ch // 2
+        self.text(p, QRect(0, top - 46, w, 30), f"{drawn['name']}, you drew:", 22)
+        p.drawPixmap((w - cw) // 2, top, card_pixmap(drawn["card"], cw, ch))
+        hint = ("You can play it now (or pass)." if drawn["playable"]
+                else "You can't play it, your turn passes.")
+        self.text(p, QRect(0, top + ch + 14, w, 30), hint, 18, "#f2b701")
+
+    def paint_banners(self, p, y):
+        w = self.width()
+        bw = min(520, w - 80)
+        for text, color in self.win.banners:
+            rect = QRect((w - bw) // 2, y, bw, 46)
+            p.setPen(QColor(color))
+            p.setBrush(QColor(15, 30, 28, 230))
+            p.drawRoundedRect(rect, 10, 10)
+            self.text(p, rect.adjusted(8, 0, -8, 0), text, 17, color)
+            y += 52
+
+    def paint_game(self, p):
+        w, h, win = self.width(), self.height(), self.win
+        view = win.view
         me, seats = view["you"], view["seats"]
         ranking = view["ranking"]
         counts = {**view["others"], me: len(view["hand"])}
@@ -173,9 +205,10 @@ class Window(QStackedWidget):
 
     def reset(self):
         self.view = self.pending = self.actor = self.result = None
-        self.wild = None
+        self.wild = self.drawn = None
         self.uno = self.cover = self.revealed = self.ended = False
         self.notice = self.lobby_text = ""
+        self.banners = []  # [text, color]
 
     # ---------- pages ----------
     def centered(self, *items):
@@ -319,20 +352,39 @@ class Window(QStackedWidget):
         self.log_list.addItem(text)
         self.log_list.scrollToBottom()
 
+    def banner(self, text, color="#f2b701"):
+        item = [text, color]
+        self.banners = (self.banners + [item])[-4:]
+        QTimer.singleShot(BANNER_MS, lambda: self.drop_banner(item))
+        self.table.update()
+
+    def drop_banner(self, item):
+        self.banners = [b for b in self.banners if b is not item]
+        self.table.update()
+
     def on_message(self, link, m):
         if link not in self.links:
             return
         kind = m.get("type")
         hot_seat = len(self.links) > 1
+        first = next((l for l in self.links if not l.dead), None)
         if kind == "log":
-            first = next((l for l in self.links if not l.dead), None)
             private = m["text"].startswith("You drew")
             if (private and not hot_seat) or (not private and link is first):
                 self.log(m["text"])
             return
+        if kind == "notice":
+            if link is first:  # every link gets it, show it once
+                self.banner(m["text"])
+            return
         if kind == "error":
             self.notice = m["text"]
             self.log("! " + m["text"])
+            self.banner(m["text"], ERROR_COLOR)
+        elif kind == "drawn":
+            if hot_seat:
+                self.drawn = {"name": link.name, "card": m["card"],
+                              "playable": m["playable"]}
         elif kind == "joined":
             link.joined = True
         elif kind == "state":
@@ -361,6 +413,7 @@ class Window(QStackedWidget):
         if self.actor is link:
             self.pending, self.cover = None, False
         self.log(f"{link.name} disconnected.")
+        self.banner(f"{link.name} disconnected.", ERROR_COLOR)
         self.refresh()
 
     # ---------- actions ----------
@@ -390,7 +443,8 @@ class Window(QStackedWidget):
                    "color": color, "uno": self.uno})
 
     def clicked(self, what):
-        if not self.pending or self.pending["type"] != "turn" or self.hidden():
+        if (self.drawn or not self.pending or self.pending["type"] != "turn"
+                or self.hidden()):
             return
         if what == "deck":
             if not self.view["has_drawn"]:
@@ -398,14 +452,20 @@ class Window(QStackedWidget):
             return
         card = self.view["hand"][what]
         if not card["playable"]:
+            self.banner("You can't play that card now.", ERROR_COLOR)
             return
         if card["wild"]:
             self.wild = what
             if card["illegal_wild4"]:
                 self.log("This +4 is a bluff: you can be challenged.")
+                self.banner("This +4 is a bluff: you can be challenged.")
             self.refresh()
         else:
             self.play(what)
+
+    def close_drawn(self):
+        self.drawn = None
+        self.refresh()
 
     def reveal(self):
         self.cover, self.revealed = False, True
@@ -433,7 +493,9 @@ class Window(QStackedWidget):
         kind = self.pending["type"] if self.pending else None
         items = []
         act = lambda a: lambda: self.send({"action": a})
-        if self.result:
+        if self.drawn:
+            items = [button("OK", self.close_drawn)]
+        elif self.result:
             if self.result["match_winner"]:
                 items = [button("Back to menu", self.leave)]
         elif self.cover:
