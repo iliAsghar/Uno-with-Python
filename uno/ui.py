@@ -7,7 +7,7 @@ from PySide6.QtGui import QColor, QFont, QPainter, QRadialGradient
 from PySide6.QtNetwork import QTcpSocket
 from PySide6.QtWidgets import (
     QApplication, QComboBox, QFormLayout, QHBoxLayout, QLineEdit, QListWidget,
-    QMessageBox, QPushButton, QSpinBox, QStackedWidget, QVBoxLayout, QWidget)
+    QLabel, QMessageBox, QPushButton, QSpinBox, QStackedWidget, QVBoxLayout, QWidget)
 
 from uno.bot import Bot
 from uno.card_art import COLORS, card_pixmap
@@ -260,9 +260,42 @@ class Window(QStackedWidget):
         self.setWindowTitle("UNO  ·  Tabletop")
         self.setMinimumSize(900, 620)
         self.links, self.server = [], None
+        self.lang = "en"
         self.reset()
+        self.build_pages()
+
+    def tr(self, key):
+        fa = {
+            "New game": "بازی جدید", "Join a game": "ورود به بازی", "Quit": "خروج",
+            "Your name": "نام شما", "Bot": "ربات",
+            "Human on this computer": "بازیکن روی همین دستگاه",
+            "Human over network": "بازیکن از طریق شبکه", "Port": "درگاه",
+            "Start game": "شروع بازی", "Back": "بازگشت",
+            "Host address": "آدرس میزبان", "Your name (as the host set it)": "نام شما (مطابق نام میزبان)",
+            "Join": "ورود", "Leave game": "ترک بازی", "UNO · Tabletop": "اونو · رومیزی",
+            "Choose language": "انتخاب زبان", "Created by": "سازندگان",
+            "Give every seat a different name.": "برای هر جایگاه یک نام متفاوت انتخاب کنید.",
+            "Challenge": "اعتراض", "Draw 4": "کشیدن ۴ کارت", "Catch UNO": "گرفتن اونو",
+            "Draw": "کشیدن کارت", "Pass": "رد کردن", "Cancel": "لغو",
+            "Show my cards": "نمایش کارت‌های من", "OK": "باشه",
+            "Back to menu": "بازگشت به منو", "Clockwise": "ساعت‌گرد",
+        }
+        return fa.get(key, key) if self.lang == "fa" else key
+
+    def build_pages(self):
+        while self.count():
+            page = self.widget(0)
+            self.removeWidget(page)
+            page.deleteLater()
         for page in (self.menu_page(), self.new_page(), self.join_page(), self.game_page()):
             self.addWidget(page)
+        self.setCurrentIndex(0)
+
+    def set_language(self, value):
+        self.lang = "fa" if value == "فارسی" else "en"
+        direction = Qt.RightToLeft if self.lang == "fa" else Qt.LeftToRight
+        self.setLayoutDirection(direction)
+        self.build_pages()
 
     def reset(self):
         self.view = self.pending = self.actor = self.result = None
@@ -292,10 +325,31 @@ class Window(QStackedWidget):
         return page
 
     def menu_page(self):
+        title = QLabel("UNO")
+        title.setAlignment(Qt.AlignCenter)
+        title.setStyleSheet("font-size: 58px; font-weight: 900; letter-spacing: 5px; color: #f2d27a;")
+
+        credits = QLabel("Amirreza Abbasi Nasab  ·  Ali Haghshenas")
+        credits.setAlignment(Qt.AlignCenter)
+        credits.setStyleSheet("font-size: 12px; color: rgba(237,245,241,175); padding: 4px;")
+
+        language_label = QLabel(self.tr("Choose language"))
+        language_label.setStyleSheet("color: #c6dcd2; font-size: 12px;")
+        language = QComboBox()
+        language.addItems(["English", "فارسی"])
+        language.setCurrentIndex(1 if self.lang == "fa" else 0)
+        language.currentTextChanged.connect(self.set_language)
+        language_row = QHBoxLayout()
+        language_row.addStretch()
+        language_row.addWidget(language_label)
+        language_row.addWidget(language)
+        language_row.addStretch()
+
         return self.centered(
-            button("New game", lambda: self.setCurrentIndex(1)),
-            button("Join a game", lambda: self.setCurrentIndex(2)),
-            button("Quit", self.close))
+            title, credits, language_row,
+            button(self.tr("New game"), lambda: self.setCurrentIndex(1)),
+            button(self.tr("Join a game"), lambda: self.setCurrentIndex(2)),
+            button(self.tr("Quit"), self.close))
 
     def new_page(self):
         form = QFormLayout()
@@ -303,23 +357,23 @@ class Window(QStackedWidget):
         form.setHorizontalSpacing(18)
         form.setVerticalSpacing(13)
         self.host_name = QLineEdit("Host")
-        form.addRow("Your name", self.host_name)
+        form.addRow(self.tr("Your name"), self.host_name)
         self.seats = []
         for i in range(2, 5):
             kind, name = QComboBox(), QLineEdit(f"Player{i}")
-            kind.addItems(["Bot", "Human on this computer", "Human over network"])
+            kind.addItems([self.tr("Bot"), self.tr("Human on this computer"), self.tr("Human over network")])
             name.setEnabled(False)
             kind.currentIndexChanged.connect(
                 lambda k, n=name: n.setEnabled(k != 0))
             row = QHBoxLayout()
             row.addWidget(kind)
             row.addWidget(name)
-            form.addRow(f"Seat {i}", row)
+            form.addRow((f"جایگاه {i}" if self.lang == "fa" else f"Seat {i}"), row)
             self.seats.append((kind, name))
         self.host_port = QSpinBox(minimum=1, maximum=65535, value=5000)
-        form.addRow("Port", self.host_port)
-        return self.centered(form, button("Start game", self.start_game),
-                             button("Back", lambda: self.setCurrentIndex(0)))
+        form.addRow(self.tr("Port"), self.host_port)
+        return self.centered(form, button(self.tr("Start game"), self.start_game),
+                             button(self.tr("Back"), lambda: self.setCurrentIndex(0)))
 
     def join_page(self):
         form = QFormLayout()
@@ -329,11 +383,11 @@ class Window(QStackedWidget):
         self.address = QLineEdit("127.0.0.1")
         self.port = QSpinBox(minimum=1, maximum=65535, value=5000)
         self.join_name = QLineEdit()
-        form.addRow("Host address", self.address)
-        form.addRow("Port", self.port)
-        form.addRow("Your name (as the host set it)", self.join_name)
-        return self.centered(form, button("Join", self.join_game),
-                             button("Back", lambda: self.setCurrentIndex(0)))
+        form.addRow(self.tr("Host address"), self.address)
+        form.addRow(self.tr("Port"), self.port)
+        form.addRow(self.tr("Your name (as the host set it)"), self.join_name)
+        return self.centered(form, button(self.tr("Join"), self.join_game),
+                             button(self.tr("Back"), lambda: self.setCurrentIndex(0)))
 
     def game_page(self):
         page = QWidget()
@@ -351,7 +405,7 @@ class Window(QStackedWidget):
         side.setContentsMargins(10, 12, 14, 12)
         side.setSpacing(12)
         side.addWidget(self.log_list)
-        side.addWidget(button("Leave game", self.leave))
+        side.addWidget(button(self.tr("Leave game"), self.leave))
         row = QHBoxLayout(page)
         row.setContentsMargins(16, 14, 16, 14)
         row.setSpacing(14)
@@ -374,7 +428,7 @@ class Window(QStackedWidget):
             else:
                 remote.append(name)
         if not all(names) or len(set(names)) != 4:
-            QMessageBox.warning(self, "UNO", "Give every seat a different name.")
+            QMessageBox.warning(self, "UNO", self.tr("Give every seat a different name."))
             return
         port = self.host_port.value()
         server = Server(names, bots)
@@ -571,29 +625,29 @@ class Window(QStackedWidget):
         items = []
         act = lambda a: lambda: self.send({"action": a})
         if self.drawn:
-            items = [button("OK", self.close_drawn)]
+            items = [button(self.tr("OK"), self.close_drawn)]
         elif self.result:
             if self.result["match_winner"]:
-                items = [button("Back to menu", self.leave)]
+                items = [button(self.tr("Back to menu"), self.leave)]
         elif self.cover:
-            items = [button("Show my cards", self.reveal)]
+            items = [button(self.tr("Show my cards"), self.reveal)]
         elif self.wild is not None:
             items = self.color_buttons(lambda c: self.play(self.wild, c))
-            items.append(button("Cancel", self.cancel_wild))
+            items.append(button(self.tr("Cancel"), self.cancel_wild))
         elif kind == "color":
             items = self.color_buttons(
                 lambda c: self.send({"action": "choose_color", "color": c}))
         elif kind == "challenge":
             self.log_once(f"{self.pending['offender']} played +4. Challenge?")
-            items = [button("Challenge", act("challenge")),
-                     button("Draw 4", act("accept")),
-                     button("Catch UNO", act("catch"))]
+            items = [button(self.tr("Challenge"), act("challenge")),
+                     button(self.tr("Draw 4"), act("accept")),
+                     button(self.tr("Catch UNO"), act("catch"))]
         elif kind == "turn":
             if self.view["has_drawn"]:
-                items = [button("Pass", act("pass"))]
+                items = [button(self.tr("Pass"), act("pass"))]
             else:
-                items = [button("Draw", act("draw")),
-                         button("Catch UNO", act("catch"))]
+                items = [button(self.tr("Draw"), act("draw")),
+                         button(self.tr("Catch UNO"), act("catch"))]
             if len(self.view["hand"]) == 2:
                 items.append(button("UNO! ✓" if self.uno else "UNO!", self.toggle_uno))
         self.actions.addStretch()
