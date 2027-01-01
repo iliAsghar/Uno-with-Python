@@ -19,7 +19,7 @@ def receive(sock, incoming):
             except ValueError:
                 continue
             kind = msg.get("type")
-            if kind == "log":
+            if kind in ("log", "notice"):
                 print(msg["text"])
             elif kind == "error":
                 print("!! " + msg["text"])
@@ -124,7 +124,7 @@ def do_color(sock, view):
 def main():
     host = input("Host address (Enter = 127.0.0.1): ").strip() or "127.0.0.1"
     port = ask_port()
-    name = input("Your name (exactly as the host set it): ").strip()
+    name = input("Your name : ").strip()
 
     try:
         sock = socket.create_connection((host, port), timeout=10)
@@ -143,13 +143,14 @@ def main():
             kind = msg.get("type")
             if kind == "joined":
                 print(f"Joined as {msg['name']}. Waiting for the other players...")
+                send(sock, {"action": "ready"})
             elif kind == "turn":
                 do_turn(sock, msg["view"])
             elif kind == "challenge":
                 do_challenge(sock, msg)
             elif kind == "color":
                 do_color(sock, msg["view"])
-            elif kind == "end":
+            elif kind == "round_end" and msg["match_winner"]:
                 print("\nThe match is over.")
                 break
             elif kind == "closed":

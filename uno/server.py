@@ -1,14 +1,15 @@
 import json
 import queue
+import secrets
 import socket
 import threading
 import time
 
 from uno.match import Match
 from uno.bot import Bot
-from main import setup_seats, ask_int
 
-ROUND_PAUSE = 6  # seconds the round result stays on screen
+ROUND_PAUSE = 6   # seconds the round result stays on screen
+BOT_DELAY = 1.1   # seconds between bot turns, so the animations can be followed
 
 class Disconnected(Exception):
     pass
@@ -37,6 +38,8 @@ class Conn:
         self.reader = sock.makefile("r", encoding="utf-8")
         self.inbox = queue.Queue()
         self.alive = True
+        self.name = None
+        self.on_lost = None
         self._lock = threading.Lock()
 
     def send(self, msg):
@@ -48,6 +51,8 @@ class Conn:
                 self.sock.sendall(data)
         except OSError:
             self.close()
+            if self.on_lost:
+                self.on_lost(self)
 
     def close(self):
         if self.alive:
@@ -62,7 +67,8 @@ class Conn:
         except OSError:
             pass
 
-    def start(self):
+    def start(self, on_message, on_lost):
+        self.on_message, self.on_lost = on_message, on_lost
         threading.Thread(target=self._read_loop, daemon=True).start()
 
     def _read_loop(self):
@@ -73,11 +79,13 @@ class Conn:
                 except ValueError:
                     continue
                 if isinstance(msg, dict):
-                    self.inbox.put(msg)
+                    self.on_message(self, msg)
         except (OSError, ValueError):
             pass
         finally:
             self.close()
+            if self.on_lost:
+                self.on_lost(self)
 
     def recv(self):
         # waits as long as the player needs; raises Disconnected if the client is gone
@@ -103,58 +111,21 @@ def local_ip():
 
 
 class Server:
-    def __init__(self, names, bots):
-        self.names = names
-        self.bots = bots          # {username: Bot}
-        self.conns = {}           # {username: Conn} for the human seats
+    # 4 seats; each is None or {"kind": "human"/"bot", "name", "conn", "ready"}
+    def __init__(self):
+        self.seats = [None] * 4
+        self.spectators = []
+        self.conns, self.bots = {}, {}  # of the running match
         self.game = None
-        for bot in self.bots.values():
-            bot.say = self.log    # bot messages go to every screen
+        self.in_game = self.stopped = False
+        self.round = 0
+        self.token = secrets.token_hex(8)  # whoever joins with it is the host
+        self.host = None
+        self.lock = threading.RLock()
+        self.start_event = threading.Event()
         self.srv = None
-        self.stopped = False
 
-    # ---------- output ----------
-    def log(self, text):
-        print(text)
-        for conn in self.conns.values():
-            conn.send({"type": "log", "text": text})
-
-    def flush_events(self):
-        # short messages that the UI shows in the middle of the table
-        events, self.game.events = self.game.events, []
-        for text in events:
-            for conn in self.conns.values():
-                conn.send({"type": "notice", "text": text})
-
-    def view(self, p):
-        g = self.game
-        s = g.state_for(p)
-        s["you"] = p.username
-        s["has_drawn"] = g.has_drawn
-        s["hand"] = [{
-            "text": str(c),
-            "wild": c.color is None,
-            "playable": g.playable(c) and (not g.has_drawn or c is g.drawn_card),
-            "illegal_wild4": c.value == "wild4" and not g.wild4_is_legal(p),
-        } for c in p.hand]
-        s["seats"] = self.names
-        return s
-
-    # ---------- lobby ----------
-    def _connected(self):
-        return sum(conn.alive for conn in self.conns.values())
-
-    def push(self):
-        self.flush_events()
-        for p in self.game.players:
-            if p.username in self.conns and p.username not in self.bots:
-                self.conns[p.username].send({"type": "state", "view": self.view(p)})
-
-    def stop(self):
-        self.stopped = True
-        for conn in list(self.conns.values()):
-            conn.close()
-
+    # ---------- network ----------
     def open(self, port):
         srv = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
         srv.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
@@ -164,60 +135,166 @@ class Server:
         except OSError:
             srv.close()
             raise
-        srv.settimeout(0.5)  # lets stop() interrupt the lobby
+        srv.settimeout(0.5)
         self.srv = srv
 
-    def lobby(self):
-        expected = [n for n in self.names if n not in self.bots]
-        while self._connected() < len(expected) and not self.stopped:
+    def _accept(self):
+        while not self.stopped:
             try:
                 sock, _ = self.srv.accept()
             except socket.timeout:
                 continue
-            conn = Conn(sock)
-            name = self._handshake(conn, expected)
-            if name is None:
-                conn.close()
-                continue
-            self.conns[name] = conn
-            conn.send({"type": "joined", "name": name})
-            conn.start()
-            self.log(f"{name} joined ({self._connected()}/{len(expected)})")
+            except OSError:
+                break
+            threading.Thread(target=self._welcome, args=(sock,), daemon=True).start()
         self.srv.close()
-        if self.stopped:
-            return False
-        self.log("Everybody is here, the game starts!")
-        return True
+
+    def _welcome(self, sock):
+        conn = Conn(sock)
+        try:
+            sock.settimeout(10)
+            msg = json.loads(conn.reader.readline())
+            sock.settimeout(None)
+            name = str(msg.get("name", "")).strip()[:16] or "Player"
+        except (OSError, ValueError, AttributeError):
+            conn.close()
+            return
+        with self.lock:
+            conn.name = self._unique(name)
+            if msg.get("token") == self.token:
+                self.host = conn
+            free = None if self.in_game else next(
+                (i for i, s in enumerate(self.seats) if s is None), None)
+            if free is None:
+                self.spectators.append(conn)
+            else:
+                self.seats[free] = {"kind": "human", "name": conn.name,
+                                    "conn": conn, "ready": False}
+            conn.send({"type": "joined", "name": conn.name, "host": conn is self.host})
+            self.send_lobby()
+            if self.in_game and self.game:
+                conn.send({"type": "state", "view": self.view(None)})
+        conn.start(self._message, self._lost)
+
+    def _unique(self, name):
+        taken = {s["name"] for s in self.seats if s}
+        taken |= {c.name for c in self.spectators} | set(self.conns)
+        new, n = name, 2
+        while new in taken:
+            new, n = f"{name}{n}", n + 1
+        return new
+
+    def _everyone(self):
+        seated = [s["conn"] for s in self.seats if s and s["conn"]]
+        return list({*seated, *self.spectators, *self.conns.values()})
+
+    def send_lobby(self):
+        seats = [s and {k: s[k] for k in ("kind", "name", "ready")} for s in self.seats]
+        for c in self._everyone():
+            c.send({"type": "lobby", "seats": seats, "in_game": self.in_game,
+                    "spectators": [x.name for x in self.spectators if x.alive],
+                    "you": c.name, "host": c is self.host})
+
+    def _message(self, conn, msg):
+        if msg.get("action") in ("ready", "add_bot", "remove", "sit", "start"):
+            with self.lock:
+                if not self.in_game:
+                    self._lobby_action(conn, msg)
+                    self.send_lobby()
+        else:
+            conn.inbox.put(msg)
+
+    def _lobby_action(self, conn, msg):
+        act, i = msg["action"], msg.get("seat")
+        valid = type(i) is int and 0 <= i < 4
+        mine = next((k for k, s in enumerate(self.seats) if s and s["conn"] is conn), None)
+        if act == "ready" and mine is not None:
+            self.seats[mine]["ready"] = not self.seats[mine]["ready"]
+        elif act == "sit" and valid and mine is None and self.seats[i] is None:
+            self.spectators.remove(conn)
+            self.seats[i] = {"kind": "human", "name": conn.name, "conn": conn, "ready": False}
+        elif conn is not self.host:
+            return
+        elif act == "add_bot" and valid and self.seats[i] is None:
+            n = 1
+            while any(s and s["name"] == f"Bot{n}" for s in self.seats):
+                n += 1
+            self.seats[i] = {"kind": "bot", "name": self._unique(f"Bot{n}"),
+                             "conn": None, "ready": True}
+        elif act == "remove" and valid and self.seats[i]:
+            old = self.seats[i]["conn"]
+            if old is not self.host:
+                self.seats[i] = None
+                if old:
+                    self.spectators.append(old)
+        elif act == "start" and self.can_start():
+            self.in_game = True
+            self.start_event.set()
+
+    def can_start(self):
+        # the host does not need to press ready
+        return all(s and (s["ready"] or s["conn"] is self.host) for s in self.seats)
+
+    def _lost(self, conn):
+        with self.lock:
+            if conn in self.spectators:
+                self.spectators.remove(conn)
+            if not self.in_game:
+                self.seats = [None if s and s["conn"] is conn else s for s in self.seats]
+            if conn is self.host:
+                self.stop()
+            elif not self.stopped:
+                self.send_lobby()
+
+    def stop(self):
+        self.stopped = True
+        self.start_event.set()
+        for conn in self._everyone():
+            conn.close()
 
     def serve(self):
-        if self.lobby():
-            self.run()
+        threading.Thread(target=self._accept, daemon=True).start()
+        while not self.stopped:
+            self.start_event.wait()
+            self.start_event.clear()
+            if not self.stopped:
+                self.run()
 
-    def wait_for_players(self, port):
-        self.open(port)
-        print(f"\nServer address: {local_ip()}   port: {port}")
-        print("Humans join with: "
-            + ", ".join(n for n in self.names if n not in self.bots))
-        self.lobby()
+    # ---------- output ----------
+    def log(self, text):
+        print(text)
+        for conn in self._everyone():
+            conn.send({"type": "log", "text": text})
 
-    def _handshake(self, conn, expected):
-        conn.sock.settimeout(10)
-        try:
-            msg = json.loads(conn.reader.readline())
-            conn.sock.settimeout(None)
-        except (OSError, ValueError):
-            return None
-        if not isinstance(msg, dict):
-            return None
-        name = str(msg.get("name", "")).strip()
-        if msg.get("type") != "join" or name not in expected:
-            conn.send({"type": "error",
-                       "text": "Unknown name. Use one of: " + ", ".join(expected)})
-            return None
-        if name in self.conns and self.conns[name].alive:
-            conn.send({"type": "error", "text": "That name already joined"})
-            return None
-        return name
+    def flush_events(self):
+        events, self.game.events = self.game.events, []
+        for text in events:
+            for conn in self._everyone():
+                conn.send({"type": "notice", "text": text})
+
+    def view(self, p):
+        # p is None for spectators: they see no cards
+        g = self.game
+        s = g.state_for(p or g.players[0])
+        s["counts"] = {q.username: len(q.hand) for q in g.players}
+        s["you"] = p.username if p else None
+        s["has_drawn"] = g.has_drawn
+        s["round"] = self.round
+        s["seats"] = [q.username for q in g.players]
+        s["hand"] = [] if p is None else [{
+            "text": str(c),
+            "wild": c.color is None,
+            "playable": g.playable(c) and (not g.has_drawn or c is g.drawn_card),
+            "illegal_wild4": c.value == "wild4" and not g.wild4_is_legal(p),
+        } for c in p.hand]
+        return s
+
+    def push(self):
+        self.flush_events()
+        players = {p.username: p for p in self.game.players}
+        for conn in self._everyone():
+            p = players.get(conn.name) if self.conns.get(conn.name) is conn else None
+            conn.send({"type": "state", "view": self.view(p)})
 
     # ---------- disconnects ----------
     def takeover(self, name):
@@ -279,11 +356,9 @@ class Server:
                     g.draw(p)
                     card = g.drawn_card
                     self.log(f"{name} draws a card")
+                    self.push()
                     conn.send({"type": "log", "text": f"You drew: {card}"})
                     playable = card is not None and g.playable(card)
-                    if card is not None:
-                        conn.send({"type": "drawn", "card": str(card),
-                                   "playable": playable})
                     if not playable:
                         conn.send({"type": "log",
                                    "text": "You can't play it, turn passes."})
@@ -331,7 +406,7 @@ class Server:
             self.takeover(name)
         if name in self.bots:
             self.bots[name].take_turn(self.game, p)
-            time.sleep(0.6)  # so the humans can follow what the bots do
+            time.sleep(BOT_DELAY)  # so the humans can follow what the bots do
             return
         try:
             self.human_turn(p, self.conns[name])
@@ -343,7 +418,6 @@ class Server:
         self._turn(p)
         self.push()
 
-    # ---------- rounds ----------
     def announce_start(self):
         g = self.game
         self.log(f"Top card: {g.discard.get_top()}")
@@ -392,39 +466,60 @@ class Server:
             self.turn(g.players[g.turn])
 
     def run(self):
-        match = Match(self.names)
+        with self.lock:
+            names = [s["name"] for s in self.seats]
+            self.conns = {s["name"]: s["conn"] for s in self.seats if s["conn"]}
+            self.bots = {s["name"]: Bot(say=self.log) for s in self.seats if not s["conn"]}
+        match = Match(names)
         while match.winner is None and not self.stopped:
-            self.game = match.new_round()
-            self.log("\n" + "#" * 40)
-            self.log(f"Round {match.rounds_played}")
+            self.game, self.round = match.new_round(), match.rounds_played
+            self.log(f"--- Round {self.round} ---")
             self.play_round()
             if self.stopped:
                 return
             points = match.finish_round()
-            self.log(f"{self.game.winner.username} wins the round and scores {points} points!")
-            self.show_scores(match)
-            for conn in self.conns.values():
-                conn.send({"type": "round_end", "winner": self.game.winner.username,
-                    "points": points, "scores": match.scores,
-                    "match_winner": match.winner})
+            winner = self.game.winner.username
+            self.log(f"{winner} wins the round and scores {points} points!")
+            for conn in self._everyone():
+                conn.send({"type": "round_end", "winner": winner, "points": points,
+                           "scores": match.scores, "match_winner": match.winner,
+                           "ranking": [p.username for p in self.game.ranking]})
             if match.winner is None:
                 time.sleep(ROUND_PAUSE)
-        self.log(f"{match.winner} wins the match!")
-        for conn in self.conns.values():
-            conn.send({"type": "end"})
-            conn.close()
+        with self.lock:  # back to the lobby
+            self.in_game, self.game, self.conns, self.bots = False, None, {}, {}
+            self.seats = [s if s and (s["conn"] is None or s["conn"].alive) else None
+                          for s in self.seats]
+            for s in self.seats:
+                if s:
+                    s["ready"] = s["kind"] == "bot"
+            self.send_lobby()
 
-    def show_scores(self, match):
-        self.log(f"Scores (first to {match.target} wins):")
-        for name, score in sorted(match.scores.items(), key=lambda kv: -kv[1]):
-            self.log(f"  {name}: {score}")
 
 def main():
-    names, bots = setup_seats()
-    port = ask_int("Port (Enter = 5000): ", 1, 65535, 5000)
-    server = Server(names, bots)
-    server.wait_for_players(port)
-    server.run()
+    # headless host: bots fill the seats you ask for, starts when 4 are ready
+    port = int(input("Port (Enter = 5000): ") or 5000)
+    bots = max(0, min(4, int(input("Bots (0-4, Enter = 0): ") or 0)))
+    server = Server()
+    for i in range(bots):
+        server.seats[i] = {"kind": "bot", "name": f"Bot{i + 1}", "conn": None, "ready": True}
+    server.open(port)
+    print(f"Server address: {local_ip()}   port: {port}")
+
+    def auto_start():
+        while not server.stopped:
+            with server.lock:
+                if not server.in_game and server.can_start() and any(
+                        s["conn"] for s in server.seats):
+                    server.in_game = True
+                    server.start_event.set()
+            time.sleep(1)
+
+    threading.Thread(target=auto_start, daemon=True).start()
+    try:
+        server.serve()
+    except KeyboardInterrupt:
+        server.stop()
 
 
 if __name__ == "__main__":
