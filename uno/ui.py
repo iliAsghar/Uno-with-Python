@@ -15,7 +15,8 @@ from uno.server import Server, local_ip
 
 CW, CH = 84, 124
 PLACES = ["1st", "2nd", "3rd", "4th"]
-BANNER_MS = 3000  # how long a message stays in the middle of the table
+BANNER_MS = 3000  # how long a message stays on the table
+BANNER_H, BANNER_STEP = 36, 40  # height of a message and distance between two
 ERROR_COLOR = "#ff8a80"
 STYLE = """
 QWidget { background: #14453d; color: #fffaf0; font-size: 15px; }
@@ -110,8 +111,10 @@ class Table(QWidget):
             self.paint_banners(p, 16)
         else:
             self.paint_game(p)
+            # the messages end above the cards in the middle
+            piles_top = h // 2 - 50 - CH // 2
             count = len(win.banners)
-            self.paint_banners(p, h // 2 - 50 - count * 26)
+            self.paint_banners(p, max(4, piles_top - 8 - count * BANNER_STEP))
 
     def paint_drawn(self, p):
         w, h, drawn = self.width(), self.height(), self.win.drawn
@@ -127,12 +130,12 @@ class Table(QWidget):
         w = self.width()
         bw = min(520, w - 80)
         for text, color in self.win.banners:
-            rect = QRect((w - bw) // 2, y, bw, 46)
+            rect = QRect((w - bw) // 2, y, bw, BANNER_H)
             p.setPen(QColor(color))
             p.setBrush(QColor(15, 30, 28, 230))
             p.drawRoundedRect(rect, 10, 10)
-            self.text(p, rect.adjusted(8, 0, -8, 0), text, 17, color)
-            y += 52
+            self.text(p, rect.adjusted(8, 0, -8, 0), text, 16, color)
+            y += BANNER_STEP
 
     def paint_game(self, p):
         w, h, win = self.width(), self.height(), self.win
